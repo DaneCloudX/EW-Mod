@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " R ",
+    "BBB",
+    " P "
+  ],
+  "key": {
+    "R": "ew:rune_stone",
+    "B": "minecraft:book",
+    "P": "minecraft:crafting_table"
+  },
+  "result": {
+    "id": "ew:rune_table"
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "parent": "minecraft:recipes/root",
+  "criteria": {
+    "stone": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "ew:rune_stone"
+          }
+        ]
+      }
+    }
+  },
+  "rewards": {
+    "recipes": [
+      "ew:rune_table",
+      "ew:rune_projectile",
+      "ew:rune_wave",
+      "ew:rune_array",
+      "ew:rune_self",
+      "ew:rune_fire_1",
+      "ew:rune_fire_2",
+      "ew:rune_fire_3",
+      "ew:rune_ice_1",
+      "ew:rune_ice_2",
+      "ew:rune_ice_3",
+      "ew:rune_thunder_1",
+      "ew:rune_thunder_2",
+      "ew:rune_thunder_3",
+      "ew:rune_shadow_1",
+      "ew:rune_shadow_2",
+      "ew:rune_shadow_3",
+      "ew:rune_holy_1",
+      "ew:rune_holy_2",
+      "ew:rune_holy_3",
+      "ew:rune_projectile_1",
+      "ew:rune_projectile_2",
+      "ew:rune_projectile_3",
+      "ew:rune_wave_1",
+      "ew:rune_wave_2",
+      "ew:rune_wave_3",
+      "ew:rune_array_1",
+      "ew:rune_array_2",
+      "ew:rune_array_3",
+      "ew:rune_self_1",
+      "ew:rune_self_2",
+      "ew:rune_self_3",
+      "ew:rune_rapid_1",
+      "ew:rune_rapid_2",
+      "ew:rune_rapid_3",
+      "ew:rune_pierce_1",
+      "ew:rune_pierce_2",
+      "ew:rune_pierce_3",
+      "ew:rune_lifesteal_1",
+      "ew:rune_lifesteal_2",
+      "ew:rune_lifesteal_3",
+      "ew:rune_knockback_1",
+      "ew:rune_knockback_2",
+      "ew:rune_knockback_3",
+      "ew:rune_delay_1",
+      "ew:rune_delay_2",
+      "ew:rune_delay_3",
+      "ew:rune_split_1",
+      "ew:rune_split_2",
+      "ew:rune_split_3",
+      "ew:rune_homing_1",
+      "ew:rune_homing_2",
+      "ew:rune_homing_3",
+      "ew:rune_area_1",
+      "ew:rune_area_2",
+      "ew:rune_area_3",
+      "ew:rune_persist_1",
+      "ew:rune_persist_2",
+      "ew:rune_persist_3",
+      "ew:rune_charge_1",
+      "ew:rune_charge_2",
+      "ew:rune_charge_3"
+    ]
+  }
+}

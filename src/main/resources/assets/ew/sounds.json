@@ -1,0 +1,37 @@
+{
+  "rune/draw": {
+    "sounds": [
+      "ew:rune/draw"
+    ]
+  },
+  "rune/draw_chime": {
+    "sounds": [
+      "ew:rune/draw_chime"
+    ]
+  },
+  "rune/impact_bell": {
+    "sounds": [
+      "ew:rune/impact_bell"
+    ]
+  },
+  "rune/impact_low": {
+    "sounds": [
+      "ew:rune/impact_low"
+    ]
+  },
+  "rune/release_small": {
+    "sounds": [
+      "ew:rune/release_small"
+    ]
+  },
+  "rune/release_big": {
+    "sounds": [
+      "ew:rune/release_big"
+    ]
+  },
+  "rune/shatter_black": {
+    "sounds": [
+      "ew:rune/shatter_black"
+    ]
+  }
+}

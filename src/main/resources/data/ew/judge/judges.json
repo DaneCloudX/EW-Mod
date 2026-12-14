@@ -1,0 +1,170 @@
+{
+  "_comment": "阶段 3 首批判定。判定不再绑在物品类型上——物品造出来时按品质概率掷一次，结果写进 ew:judges 组件。",
+  "judges": [
+    {
+      "id": "ew:last_words",
+      "trigger": "on_low_hp",
+      "priority": 10,
+      "cooldown_ticks": 200,
+      "cost": "none",
+      "conditions": [
+        {
+          "type": "self_hp_ratio",
+          "params": {
+            "below": 0.3
+          }
+        }
+      ],
+      "effects": [
+        {
+          "type": "absorption",
+          "params": {
+            "points": 4.0,
+            "ticks": 200
+          }
+        }
+      ],
+      "hint": "临终之人，自有一层皮",
+      "text": "自身血量低于 30% 时获得 4 点吸收，持续 200 tick"
+    },
+    {
+      "id": "ew:frenzy",
+      "trigger": "on_hit",
+      "priority": 20,
+      "cooldown_ticks": 0,
+      "cost": "none",
+      "conditions": [
+        {
+          "type": "sanity_below",
+          "params": {
+            "value": 50.0
+          }
+        }
+      ],
+      "effects": [
+        {
+          "type": "bonus_damage",
+          "params": {
+            "per_ten_below": 1.0
+          }
+        }
+      ],
+      "hint": "越疯，刀越快",
+      "text": "理智低于 50 时，每低 10 点附加 1 点伤害（理智 10 时 +4）"
+    },
+    {
+      "id": "ew:echo",
+      "trigger": "on_cast",
+      "priority": 30,
+      "cooldown_ticks": 0,
+      "cost": "none",
+      "conditions": [],
+      "effects": [
+        {
+          "type": "empower_next_hit",
+          "params": {
+            "window_ticks": 60,
+            "bonus": 3.0
+          }
+        }
+      ],
+      "hint": "法术的回声还留在刀上",
+      "text": "施法后 60 tick 内，下一次命中附加 3 点伤害"
+    },
+    {
+      "id": "ew:frenzy_cloud",
+      "trigger": "on_hit",
+      "priority": 5,
+      "cooldown_ticks": 0,
+      "cost": "none",
+      "conditions": [
+        {
+          "type": "sanity_below",
+          "params": {
+            "value": 50.0
+          }
+        }
+      ],
+      "effects": [
+        {
+          "type": "bonus_damage",
+          "params": {
+            "per_ten_below": 3.0
+          }
+        }
+      ],
+      "hint": "越疯，刀越快",
+      "text": "理智低于 50 时，每低 10 点附加 3 点伤害"
+    },
+    {
+      "id": "ew:despair",
+      "trigger": "on_hit",
+      "priority": 1,
+      "cooldown_ticks": 0,
+      "cost": "none",
+      "conditions": [
+        {
+          "type": "sanity_is_zero",
+          "params": {}
+        }
+      ],
+      "effects": [
+        {
+          "type": "multiply_damage",
+          "params": {
+            "factor": 2.0
+          }
+        }
+      ],
+      "hint": "绝望",
+      "text": "理智为 0 时，伤害翻倍"
+    },
+    {
+      "id": "ew:toll",
+      "trigger": "on_hit",
+      "priority": 90,
+      "cooldown_ticks": 0,
+      "cost": "none",
+      "conditions": [],
+      "effects": [
+        {
+          "type": "drain_sanity",
+          "params": {
+            "amount": 1.0
+          }
+        }
+      ],
+      "hint": "代价",
+      "text": "每次命中扣 1 点理智"
+    },
+    {
+      "id": "ew:calm",
+      "trigger": "on_hit",
+      "priority": 95,
+      "cooldown_ticks": 0,
+      "cost": "none",
+      "conditions": [],
+      "effects": [],
+      "hint": "清醒",
+      "text": "带在身上时，理智为 0 也不会怪物化"
+    },
+    {
+      "id": "ew:wake",
+      "trigger": "on_hit",
+      "priority": 96,
+      "cooldown_ticks": 0,
+      "cost": "none",
+      "conditions": [],
+      "effects": [
+        {
+          "type": "restore_sanity",
+          "params": {
+            "amount": 1.0
+          }
+        }
+      ],
+      "hint": "醒过来",
+      "text": "每次命中恢复 1 点理智"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "minecraft:honey_bottle",
+    "minecraft:blue_orchid",
+    "minecraft:amethyst_shard"
+  ],
+  "result": {
+    "id": "ew:calm_draught"
+  }
+}

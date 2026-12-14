@@ -1,0 +1,18 @@
+{
+  "type": "ew:gallery",
+  "generator": {
+    "type": "minecraft:flat",
+    "settings": {
+      "biome": "ew:gallery",
+      "features": false,
+      "lakes": false,
+      "structure_overrides": [],
+      "layers": [
+        {
+          "height": 1,
+          "block": "minecraft:air"
+        }
+      ]
+    }
+  }
+}

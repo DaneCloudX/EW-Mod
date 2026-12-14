@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "ew:rune_stone",
+    "ew:rune_stone",
+    "minecraft:flint"
+  ],
+  "result": {
+    "id": "ew:rune_projectile",
+    "count": 1
+  }
+}

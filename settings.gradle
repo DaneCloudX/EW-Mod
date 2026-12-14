@@ -1,0 +1,55 @@
+// =============================================================================
+//  仓库配置：中国网络适配
+//  maven.neoforged.net 在本机被 DNS 污染（TLS 直接被重置），无法直连。
+//  这里统一改写到 NeoForged 官方维护的 CDN 镜像 neoforged.forgecdn.net，
+//  并把 Maven Central 指向阿里云镜像加速。
+//
+//  恢复官方源：加参数 -PnoMirrors，例如  ./gradlew build -PnoMirrors
+// =============================================================================
+
+pluginManagement {
+    repositories {
+        // ModDevGradle 插件本身也发布在 NeoForged maven 上，先从这里找
+        maven {
+            name = 'NeoForged-CDN'
+            url = 'https://neoforged.forgecdn.net/releases'
+            content { includeGroupByRegex 'net\\.neoforged.*' }
+        }
+        // Maven Central 走阿里云镜像
+        maven { name = 'Aliyun-Central'; url = 'https://maven.aliyun.com/repository/public' }
+        // Gradle 插件门户（foojay 工具链插件在这里）
+        gradlePluginPortal()
+    }
+}
+
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+def mirrorsEnabled = !gradle.startParameter.projectProperties.containsKey('noMirrors')
+
+if (mirrorsEnabled) {
+    def rewrites = [
+            // NeoForged 整个 maven 站点（/releases、/mojang-meta …）都有 CDN 镜像
+            'https://maven.neoforged.net'          : 'https://neoforged.forgecdn.net',
+            'https://repo1.maven.org/maven2'       : 'https://maven.aliyun.com/repository/public',
+            'https://repo.maven.apache.org/maven2' : 'https://maven.aliyun.com/repository/public',
+    ]
+
+    // ModDevGradle 会在项目上注册自己的 maven 仓库，这里挂一个回调，
+    // 凡是新增的仓库都按上面的表改 URL —— 不用去改插件内部实现。
+    gradle.allprojects { p ->
+        p.repositories.all { repo ->
+            if (repo instanceof MavenArtifactRepository) {
+                def url = repo.url.toString()
+                rewrites.each { from, to ->
+                    if (url.startsWith(from)) {
+                        repo.setUrl(to + url.substring(from.length()))
+                    }
+                }
+            }
+        }
+    }
+}
+
+rootProject.name = 'EW'

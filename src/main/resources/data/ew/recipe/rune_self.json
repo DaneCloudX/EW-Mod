@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "ew:rune_stone",
+    "ew:rune_stone",
+    "minecraft:gold_ingot"
+  ],
+  "result": {
+    "id": "ew:rune_self",
+    "count": 1
+  }
+}

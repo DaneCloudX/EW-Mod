@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "ew:rune_projectile",
+    "minecraft:netherite_scrap"
+  ],
+  "result": {
+    "id": "ew:rune_projectile",
+    "components": {
+      "minecraft:custom_data": {
+        "ew_grade": 3
+      },
+      "minecraft:lore": [
+        {
+          "text": "史诗 · 橙阶",
+          "color": "gold",
+          "italic": false
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "_comment": "自创魔法首版构式池。内置的 5 个在 Spells.java 里，这里只放补充。",
+  "spells": [
+    {
+      "id": "ew:shade_bolt",
+      "intent": "damage",
+      "element": "shadow",
+      "form": "projectile",
+      "modifiers": [
+        "rapid",
+        "lifesteal"
+      ],
+      "tierMin": 0,
+      "tierMax": 2,
+      "baseDamage": 2.6,
+      "castTimeTicks": 4,
+      "cooldownTicks": 26,
+      "range": 18.0,
+      "knockback": 0.0,
+      "radius": 0.0,
+      "durationTicks": 0
+    },
+    {
+      "id": "ew:thunder_wave",
+      "intent": "control",
+      "element": "thunder",
+      "form": "wave",
+      "modifiers": [
+        "knockback",
+        "area"
+      ],
+      "tierMin": 1,
+      "tierMax": 2,
+      "baseDamage": 2.0,
+      "castTimeTicks": 4,
+      "cooldownTicks": 36,
+      "range": 12.0,
+      "knockback": 0.4,
+      "radius": 0.0,
+      "durationTicks": 0
+    },
+    {
+      "id": "ew:prism_burst",
+      "intent": "damage",
+      "element": "none",
+      "form": "projectile",
+      "modifiers": [
+        "rapid",
+        "split"
+      ],
+      "tierMin": 0,
+      "tierMax": 2,
+      "baseDamage": 1.25,
+      "castTimeTicks": 4,
+      "cooldownTicks": 48,
+      "range": 20,
+      "knockback": 0.05,
+      "radius": 0,
+      "durationTicks": 0
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "ew:rune_stone",
+    "ew:rune_stone",
+    "ew:rune_stone",
+    "minecraft:amethyst_shard"
+  ],
+  "result": {
+    "id": "ew:rune_array",
+    "count": 1
+  }
+}

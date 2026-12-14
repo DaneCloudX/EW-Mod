@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "ew:rune_ice",
+    "minecraft:diamond"
+  ],
+  "result": {
+    "id": "ew:rune_ice",
+    "components": {
+      "minecraft:custom_data": {
+        "ew_grade": 2
+      },
+      "minecraft:lore": [
+        {
+          "text": "罕见 · 紫阶",
+          "color": "light_purple",
+          "italic": false
+        }
+      ]
+    }
+  }
+}

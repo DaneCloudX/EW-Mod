@@ -1,0 +1,76 @@
+{
+  "parent": "minecraft:item/handheld",
+  "textures": {
+    "layer0": "ew:item/cloud_awakened"
+  },
+  "display": {
+    "thirdperson_righthand": {
+      "rotation": [
+        0,
+        0,
+        -90
+      ],
+      "translation": [
+        0,
+        2,
+        1
+      ],
+      "scale": [
+        2.0,
+        2.0,
+        1.0
+      ]
+    },
+    "thirdperson_lefthand": {
+      "rotation": [
+        0,
+        0,
+        -90
+      ],
+      "translation": [
+        0,
+        2,
+        1
+      ],
+      "scale": [
+        2.0,
+        2.0,
+        1.0
+      ]
+    },
+    "firstperson_righthand": {
+      "rotation": [
+        0,
+        0,
+        -90
+      ],
+      "translation": [
+        1,
+        2,
+        1
+      ],
+      "scale": [
+        2.0,
+        2.0,
+        1.0
+      ]
+    },
+    "firstperson_lefthand": {
+      "rotation": [
+        0,
+        0,
+        -90
+      ],
+      "translation": [
+        1,
+        2,
+        1
+      ],
+      "scale": [
+        2.0,
+        2.0,
+        1.0
+      ]
+    }
+  }
+}

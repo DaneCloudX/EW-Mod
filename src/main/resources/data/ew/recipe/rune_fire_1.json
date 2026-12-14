@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "ew:rune_fire",
+    "minecraft:lapis_lazuli"
+  ],
+  "result": {
+    "id": "ew:rune_fire",
+    "components": {
+      "minecraft:custom_data": {
+        "ew_grade": 1
+      },
+      "minecraft:lore": [
+        {
+          "text": "稀有 · 蓝阶",
+          "color": "aqua",
+          "italic": false
+        }
+      ]
+    }
+  }
+}

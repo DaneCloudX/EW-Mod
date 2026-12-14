@@ -1,0 +1,5 @@
+{
+  "variants": {
+    "": { "model": "ew:block/quality_analyzer" }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "ew:rune_stone",
+    "ew:rune_stone",
+    "minecraft:quartz"
+  ],
+  "result": {
+    "id": "ew:rune_wave",
+    "count": 1
+  }
+}
