@@ -85,7 +85,7 @@ public final class CastHudLayer implements GuiLayer {
         int contentH = 16;
         int cx = graphics.guiWidth() / 2;
         int panelX = cx - (contentW + pad * 2) / 2 + pad;
-        int panelY = graphics.guiHeight() - 64;
+        int panelY = graphics.guiHeight() - 64 - TaleHud.lift(graphics.guiWidth(),graphics.guiHeight());
 
         String warning=com.ew.ew.player.Mind.warning(sanity,sanity-fixed-extra,ClientStats.lockBelow(),
                 ClientStats.decayBelow(),ClientStats.locked(player) || !EWConfig.safe(EWConfig.SANITY_LOCK_ENABLED));

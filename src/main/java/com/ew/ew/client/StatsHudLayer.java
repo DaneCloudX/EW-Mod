@@ -105,6 +105,10 @@ public final class StatsHudLayer implements GuiLayer {
             shownSanity = approach(shownSanity, sanity, dt, speed);
         }
 
+        if (TaleHud.active().mode != 4) {
+            TaleHud.draw(graphics, TaleHud.active(), shownMana, shownSanity, -1);
+            return;
+        }
         int width = EWClientConfig.HUD_BAR_WIDTH.get();
         int height = EWClientConfig.HUD_BAR_HEIGHT.get();
         int gap = EWClientConfig.HUD_BAR_GAP.get();

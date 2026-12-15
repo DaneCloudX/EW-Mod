@@ -32,6 +32,7 @@ public final class EWKeyMappings {
             new KeyMapping("key.ew.wheel", GLFW.GLFW_KEY_R, CATEGORY);
 
     /** 打开轮盘配置界面。 */
+    public static final KeyMapping HUD = new KeyMapping("key.ew.hud", GLFW.GLFW_KEY_H, CATEGORY);
     public static final KeyMapping FATE = new KeyMapping("key.ew.fate", GLFW.GLFW_KEY_J, CATEGORY);
     public static final KeyMapping CONFIG =
             new KeyMapping("key.ew.wheel_config", GLFW.GLFW_KEY_G, CATEGORY);
@@ -42,6 +43,7 @@ public final class EWKeyMappings {
         event.register(WHEEL);
         event.register(CONFIG);
         event.register(FATE);
+        event.register(HUD);
     }
 
     private EWKeyMappings() {

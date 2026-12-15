@@ -107,6 +107,9 @@ public final class EWClientEvents {
         if (minecraft.player == null) {
             return;
         }
+        while (EWKeyMappings.HUD.consumeClick()) {
+            if (minecraft.screen==null && !MonsterInputLock.isLocked(minecraft.player)) minecraft.setScreen(new HudEditor());
+        }
         while (EWKeyMappings.FATE.consumeClick()) {
             if (minecraft.screen==null && !MonsterInputLock.isLocked(minecraft.player)) minecraft.setScreen(new FateScreen());
         }
