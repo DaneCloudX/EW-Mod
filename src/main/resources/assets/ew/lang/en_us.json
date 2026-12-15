@@ -278,5 +278,13 @@
   "ew.overview.preview.prev": "Prev",
   "ew.overview.preview.next": "Next",
   "ew.overview.preview.count": "Count",
-  "ew.overview.preview.vanilla_hint": "Current Tab mode is VANILLA: the vanilla list is not taken over; save AUTO/TALE/ENHANCED to preview the real overlay."
+  "ew.overview.preview.vanilla_hint": "Current Tab mode is VANILLA: the vanilla list is not taken over; save AUTO/TALE/ENHANCED to preview the real overlay.",
+
+  "entity.ew.trial_humanoid": "Trial Humanoid",
+  "entity.ew.trial_humanoid.m1_feral": "Zero-Sanity Feral",
+  "entity.ew.trial_humanoid.m1_disguised": "Disguised Lucid",
+  "entity.ew.trial_humanoid.m2_heavy": "Relc Suppression Heavyblade",
+  "entity.ew.trial_humanoid.m2_opportunist": "Opportunist Shell — False Heavyblade",
+  "entity.ew.trial_humanoid.m4_caster": "Tier Caster",
+  "entity.ew.trial_humanoid.m4_overdraft": "Overdraft Caster"
 }

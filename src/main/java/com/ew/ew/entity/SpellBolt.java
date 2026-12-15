@@ -69,6 +69,12 @@ public class SpellBolt extends ThrowableItemProjectile {
     private boolean homing;
     /** 吸血比例（0 = 不吸血）。 */
     private double lifesteal;
+    /** 命中玩家时额外削减的理智值（透支施法体等使用）。 */
+    private double sanityDrain;
+
+    public void setSanityDrain(double sanityDrain) {
+        this.sanityDrain = Math.max(0.0D, sanityDrain);
+    }
 
     @Override
     protected Item getDefaultItem() {
@@ -112,6 +118,9 @@ public class SpellBolt extends ThrowableItemProjectile {
                 if (this.lifesteal > 0.0D
                         && this.getOwner() instanceof net.minecraft.world.entity.LivingEntity owner) {
                     owner.heal((float) (this.damage * this.lifesteal));
+                }
+                if (this.sanityDrain > 0.0D && living instanceof net.minecraft.server.level.ServerPlayer sp) {
+                    com.ew.ew.player.PlayerStats.addSanity(sp, -this.sanityDrain);
                 }
             }
         }

@@ -1213,25 +1213,14 @@ public final class RuneRenderer {
         }
     }
 
-    /** 圆环带上的一段（芯线层）。 */
+    /**
+     * 圆环带上的一段（芯线层）。
+     * S26.1：几何实现在 {@link RuneGeometry}（敌方施法阵复用同一份），这里只做转发，
+     * 本方法的输出与抽取前逐顶点一致，玩家法阵视觉不变。
+     */
     private static void arc(VertexConsumer vc, PoseStack.Pose pose, double inner, double outer,
                             double startAngle, double sweep, double alpha, int rgb) {
-        if (sweep <= 1.0E-5D) {
-            return;
-        }
-        int steps = Math.max(2, (int) Math.ceil(RING_SEGMENTS * sweep / TAU));
-        double stepAngle = sweep / steps;
-        int argb = color(rgb, alpha);
-        for (int i = 0; i < steps; i++) {
-            double a0 = startAngle + stepAngle * i;
-            double a1 = a0 + stepAngle;
-            quad(vc, pose,
-                    Math.cos(a0) * inner, Math.sin(a0) * inner,
-                    Math.cos(a1) * inner, Math.sin(a1) * inner,
-                    Math.cos(a1) * outer, Math.sin(a1) * outer,
-                    Math.cos(a0) * outer, Math.sin(a0) * outer,
-                    argb);
-        }
+        RuneGeometry.arc(vc, pose, inner, outer, startAngle, sweep, alpha, rgb);
     }
 
     /** 光晕层：比芯线宽、比芯线淡，加法混合下会被压成柔光。 */
@@ -1353,27 +1342,16 @@ public final class RuneRenderer {
         }
     }
 
-    /** 一根径向刻度。 */
+    /** 一根径向刻度。S26.1 起委托 {@link RuneGeometry#tick}（同一份几何）。 */
     private static void tick(VertexConsumer vc, PoseStack.Pose pose, double angle,
                              double from, double to, double halfWidth, double alpha, int rgb) {
-        double dx = Math.cos(angle);
-        double dz = Math.sin(angle);
-        double nx = -dz;
-        double nz = dx;
-        quad(vc, pose,
-                dx * from - nx * halfWidth, dz * from - nz * halfWidth,
-                dx * to - nx * halfWidth, dz * to - nz * halfWidth,
-                dx * to + nx * halfWidth, dz * to + nz * halfWidth,
-                dx * from + nx * halfWidth, dz * from + nz * halfWidth,
-                color(rgb, alpha));
+        RuneGeometry.tick(vc, pose, angle, from, to, halfWidth, alpha, rgb);
     }
 
-    /** 笔尖 / 断点亮点：两个三角形拼的菱形。 */
+    /** 笔尖 / 断点亮点：两个三角形拼的菱形。S26.1 起委托 {@link RuneGeometry#dot}。 */
     private static void dot(VertexConsumer vc, PoseStack.Pose pose, double x, double z,
                             double size, double alpha, int rgb) {
-        int argb = color(rgb, alpha);
-        tri(vc, pose, x - size, z, x + size, z, x, z - size, argb);
-        tri(vc, pose, x - size, z, x + size, z, x, z + size, argb);
+        RuneGeometry.dot(vc, pose, x, z, size, alpha, rgb);
     }
 
     private static void tri(VertexConsumer vc, PoseStack.Pose pose,
@@ -1459,8 +1437,7 @@ public final class RuneRenderer {
     }
 
     private static int color(int rgb, double alpha) {
-        int a = (int) Math.round(Math.max(0.0D, Math.min(1.0D, alpha)) * 255.0D);
-        return (a << 24) | (rgb & 0xFFFFFF);
+        return RuneGeometry.color(rgb, alpha);
     }
 
     private static int brighten(int rgb, double amount) {
@@ -1482,10 +1459,11 @@ public final class RuneRenderer {
     /** 起笔 0.5 秒保持纯白（画基础法阵），之后在剩余时间里把整体颜色推到档位色。 */
     private static final double WHITE_HOLD_MS = 500.0D;
 
-    /** 调色板：tier 0 是白，之后每档一色，与 SpellTier 顺序一致。 */
-    private static final int[] PALETTE = {
-            0xF2F2F2, 0x2F5FA8, 0x8A5AC8, 0xD08A3C, 0xC43A3A, 0xD4B24A, 0x101014
-    };
+    /**
+     * 调色板：tier 0 是白，之后每档一色，与 SpellTier 顺序一致。
+     * S26.1：数组实体搬到 {@link RuneGeometry}，玩家法阵与敌方施法阵共用同一档位色。
+     */
+    private static final int[] PALETTE = RuneGeometry.PALETTE;
 
     /** 一个元素的三个颜色层（芯线 / 中层 / 光晕）。 */
     private record Color(int core, int mid, int glow) {

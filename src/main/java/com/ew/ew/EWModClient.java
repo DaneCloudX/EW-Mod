@@ -20,6 +20,8 @@ public class EWModClient {
     public EWModClient(ModContainer container, net.neoforged.bus.api.IEventBus modEventBus) {
         // 方块实体渲染器必须挂在模组总线上；本版本的 @EventBusSubscriber 只覆盖游戏总线
         modEventBus.addListener(com.ew.ew.client.EWClientRenderers::onRegisterRenderers);
+        // S26.1 试手小怪：模型层定义 + 实体渲染器都挂在模组总线（不能靠自动发现）。
+        modEventBus.addListener(com.ew.ew.client.EWClientRenderers::onRegisterLayerDefinitions);
         // Allows NeoForge to create a config screen for this mod's configs.
         // The config screen is accessed by going to the Mods screen > clicking on your mod > clicking on config.
         // Do not forget to add translations for your config options to the en_us.json file.

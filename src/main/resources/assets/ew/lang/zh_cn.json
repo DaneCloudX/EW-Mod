@@ -278,5 +278,13 @@
   "ew.overview.preview.prev": "上一页",
   "ew.overview.preview.next": "下一页",
   "ew.overview.preview.count": "人数",
-  "ew.overview.preview.vanilla_hint": "当前 Tab 模式为 VANILLA：原版列表不由 Tale 接管；保存为 AUTO/TALE/ENHANCED 后可预览真实总览。"
+  "ew.overview.preview.vanilla_hint": "当前 Tab 模式为 VANILLA：原版列表不由 Tale 接管；保存为 AUTO/TALE/ENHANCED 后可预览真实总览。",
+
+  "entity.ew.trial_humanoid": "试手人形",
+  "entity.ew.trial_humanoid.m1_feral": "零理智异化体",
+  "entity.ew.trial_humanoid.m1_disguised": "伪装清醒体",
+  "entity.ew.trial_humanoid.m2_heavy": "Relc 镇压重刃",
+  "entity.ew.trial_humanoid.m2_opportunist": "投机者壳 · 假重刃",
+  "entity.ew.trial_humanoid.m4_caster": "阶位施法体",
+  "entity.ew.trial_humanoid.m4_overdraft": "透支施法体"
 }

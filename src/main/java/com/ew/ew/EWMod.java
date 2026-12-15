@@ -8,6 +8,7 @@ import com.ew.ew.config.ConfigMigrator;
 import com.ew.ew.config.EWClientConfig;
 import com.ew.ew.config.EWConfig;
 import com.ew.ew.config.EWTextConfig;
+import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.item.EvilSlayingSword;
 import com.ew.ew.item.SpellStaffItem;
 import com.ew.ew.registry.EWAttachments;
@@ -35,6 +36,7 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
@@ -145,6 +147,8 @@ public class EWMod {
         com.ew.ew.registry.EWBlockEntities.BLOCK_ENTITIES.register(modEventBus);
         com.ew.ew.registry.EWDataComponents.DATA_COMPONENTS.register(modEventBus);
         modEventBus.addListener(EWAttributes::onEntityAttributeModification);
+        // S26.1 试手小怪的属性：必须挂在模组总线（不是 @SubscribeEvent 自动发现）。
+        modEventBus.addListener(EWMod::onEntityAttributeCreation);
         // SERVER 配置：按实例保存、自动同步给客户端，客户端改不了数值
         modContainer.registerConfig(ModConfig.Type.SERVER, EWConfig.SPEC);
         // CLIENT 配置：只管画面（压暗层等），服务端不加载
@@ -163,6 +167,11 @@ public class EWMod {
 
         // Register our mod's ModConfigSpec so that FML can create and load the config file for us
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+    }
+
+    /** 注册 ew:trial_humanoid 的属性默认值（模组总线上手动监听）。 */
+    private static void onEntityAttributeCreation(EntityAttributeCreationEvent event) {
+        event.put(EWEntities.TRIAL_HUMANOID.get(), TrialHumanoid.createAttributes().build());
     }
 
     private void commonSetup(FMLCommonSetupEvent event) {

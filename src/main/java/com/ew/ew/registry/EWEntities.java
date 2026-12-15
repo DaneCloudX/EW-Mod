@@ -1,6 +1,7 @@
 package com.ew.ew.registry;
 
 import com.ew.ew.EWMod;
+import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.entity.SpellBolt;
 
 import net.minecraft.core.registries.Registries;
@@ -25,6 +26,20 @@ public final class EWEntities {
                     .updateInterval(10)
                     .build(ResourceKey.create(Registries.ENTITY_TYPE,
                             Identifier.fromNamespaceAndPath(EWMod.MODID, "spell_bolt"))));
+
+    /**
+     * S26.1 试手小怪：一个实体类型 + 六个 {@code EnemyKind}。
+     * 用 {@code Monster} 分类的人形尺寸；六只怪仅靠同步的 kind 区分外观与数值。
+     */
+    public static final DeferredHolder<EntityType<?>, EntityType<TrialHumanoid>> TRIAL_HUMANOID =
+            ENTITIES.register("trial_humanoid", () -> EntityType.Builder
+                    .<TrialHumanoid>of(TrialHumanoid::new, MobCategory.MONSTER)
+                    .sized(0.68F, 1.95F)
+                    .eyeHeight(1.70F)
+                    .clientTrackingRange(10)
+                    .updateInterval(2)
+                    .build(ResourceKey.create(Registries.ENTITY_TYPE,
+                            Identifier.fromNamespaceAndPath(EWMod.MODID, "trial_humanoid"))));
 
     private EWEntities() {
     }
