@@ -14,7 +14,8 @@ public final class ClientSpells {
     private static final Map<String,String> names = new HashMap<>();
     private static final Map<String,Integer> progress=new HashMap<>();
     public static void practice(com.ew.ew.net.Practice msg) { progress.put(msg.id(),msg.xp()); }
-    static int xp(String id) { return progress.getOrDefault(id,0); }
+    /** 总览第 2 页读取构式熟练度；仍只读客户端已同步的数据。 */
+    public static int xp(String id) { return progress.getOrDefault(id,0); }
     public static net.minecraft.network.chat.MutableComponent title(SpellDef d) {
         String name = names.get(d.id());
         return name == null ? net.minecraft.network.chat.Component.translatable(d.translationKey())

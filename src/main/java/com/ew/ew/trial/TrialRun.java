@@ -22,6 +22,12 @@ public final class TrialRun {
     public Room site(){return site;}
     public List<Room> doors(){return doors;}
     public String route(){return String.join(" → ",history.stream().map(r->r.title).toList());}
+    /** S25.2 只读适配：结构化经过房间列表，不改变 S24 路线/随机规则。 */
+    List<Room> historyRooms(){return List.copyOf(history);}
+    /** S25.2 只读适配：已获局内祝福（开局的 opening 单独读取）。 */
+    Set<Gift> acquiredGifts(){return Collections.unmodifiableSet(EnumSet.copyOf(gifts));}
+    /** S25.2 只读适配：开局祝福编号（0 未选，1..3 对应 Gallery 三种开局）。 */
+    int openingValue(){return opening;}
     public boolean travel(int option){
         if(phase!=Phase.ROUTE || option<1 || option>doors.size())return false;
         site=doors.get(option-1);

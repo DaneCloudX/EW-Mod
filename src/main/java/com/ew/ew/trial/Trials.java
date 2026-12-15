@@ -33,6 +33,11 @@ import static net.minecraft.commands.Commands.literal;
 public final class Trials {
     private static final ResourceKey<Level> DIM=ResourceKey.create(Registries.DIMENSION,Identifier.fromNamespaceAndPath("ew","trial"));
     private static Trials current;
+    static Trials active(){return current;}
+    static Trials activeFor(ServerPlayer p){return owns(p)?current:null;}
+    ServerPlayer player(){return player;}
+    TrialRun run(){return run;}
+    int ticks(){return ticks;}
     private final ServerPlayer player;
     private final ServerLevel arena;
     private final TrialRun run;
@@ -114,6 +119,7 @@ public final class Trials {
             return say(p,"传送失败");
         }
         current=t;
+        S24TrialAdapter.onTrialStarted(p);
         var fate=hall?Gallery.fate(p):TrialRun.draw(p.getRandom().nextInt(100));
         if(hall) t.run.opening(Gallery.gift(p));
         Gallery.consume(p);
@@ -266,6 +272,8 @@ public final class Trials {
         current=null;
     }
     private void finish(String reason){
+        // S25.2：必须在清理场地与 RunProfile.restore 之前冻结只读结算快照。
+        S24TrialAdapter.onTrialFinished(this, reason);
         discard();
         SpellCaster.clearInFlight(player);
         if(run.phase()==WON){

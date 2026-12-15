@@ -28,7 +28,7 @@ public final class EWNetwork {
      * <p>3：RunePayload 改为 Vec3 打包 + 增加 runeId/法向/档位/元素/状态，
      * 并新增 RuneUpdatePayload。
      */
-    public static final String VERSION = "17"; // 职业预览
+    public static final String VERSION = "18"; // S25.2 总览订阅 / 团队与个人只读快照
 
     @SubscribeEvent
     public static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
@@ -81,6 +81,27 @@ public final class EWNetwork {
                 CastFeedbackPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(
                         () -> CastFeedbackHandler.accept(payload)));
+
+        registrar.playToServer(
+                OverviewSubscribePayload.TYPE,
+                OverviewSubscribePayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player() instanceof ServerPlayer player) {
+                        com.ew.ew.overview.OverviewSync.handleSubscribe(player, payload.action());
+                    }
+                }));
+
+        registrar.playToClient(
+                TeamOverviewPayload.TYPE,
+                TeamOverviewPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(
+                        () -> com.ew.ew.client.overview.ClientOverviewStore.acceptTeam(payload)));
+
+        registrar.playToClient(
+                PersonalOverviewPayload.TYPE,
+                PersonalOverviewPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(
+                        () -> com.ew.ew.client.overview.ClientOverviewStore.acceptPersonal(payload)));
     }
 
     private EWNetwork() {

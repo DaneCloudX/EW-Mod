@@ -37,6 +37,18 @@ public final class EWKeyMappings {
     public static final KeyMapping CONFIG =
             new KeyMapping("key.ew.wheel_config", GLFW.GLFW_KEY_G, CATEGORY);
 
+    /** 按住查看团队总览；HOLD 模式下按住为个人速览，TOGGLE 模式单击打开个人 Screen。 */
+    public static final KeyMapping OVERVIEW =
+            new KeyMapping("key.ew.overview", GLFW.GLFW_KEY_LEFT_ALT, CATEGORY);
+
+    /** 总览上一页：单次翻页，长按 350 ms 后每 180 ms 连翻。 */
+    public static final KeyMapping PAGE_PREV =
+            new KeyMapping("key.ew.overview_prev", GLFW.GLFW_KEY_PAGE_UP, CATEGORY);
+
+    /** 总览下一页：单次翻页，长按 350 ms 后每 180 ms 连翻。 */
+    public static final KeyMapping PAGE_NEXT =
+            new KeyMapping("key.ew.overview_next", GLFW.GLFW_KEY_PAGE_DOWN, CATEGORY);
+
     @SubscribeEvent
     public static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
         event.registerCategory(CATEGORY);
@@ -44,6 +56,9 @@ public final class EWKeyMappings {
         event.register(CONFIG);
         event.register(FATE);
         event.register(HUD);
+        event.register(OVERVIEW);
+        event.register(PAGE_PREV);
+        event.register(PAGE_NEXT);
     }
 
     private EWKeyMappings() {
