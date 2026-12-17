@@ -1,9 +1,14 @@
 package com.ew.ew.client.enemy;
 
 import com.ew.ew.EWMod;
+import com.ew.ew.client.ClientStats;
 import com.ew.ew.client.RuneGeometry;
+import com.ew.ew.enemy.EnemyLinks;
+import com.ew.ew.enemy.EnemyLock;
 import com.ew.ew.enemy.EnemyProfile;
 import com.ew.ew.enemy.EnemyProfile.CombatPose;
+import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.enemy.Perception;
 import com.ew.ew.enemy.TrialHumanoid;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -13,15 +18,25 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
 import net.minecraft.util.Util;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Quaternionf;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 敌方施法体身前的阶位法阵（世界空间，加法自发光）。
@@ -41,7 +56,22 @@ import org.joml.Quaternionf;
 @EventBusSubscriber(modid = EWMod.MODID, value = Dist.CLIENT)
 public final class EnemyEffects {
 
+    /** S26.2 低理智「异常感知」回差状态机（纯逻辑；客户端只维护这一个状态实例）。 */
+    private static final Perception PERCEPTION = new Perception();
+    private static float lastPerceptionPulse;
+    private static long lastPulseCycle = Long.MIN_VALUE;
+
     private EnemyEffects() {
+    }
+
+    /** 供 EnemyHudLayer 读取同一份回差状态，避免双端/双处状态分叉。 */
+    public static boolean isPerceptionActive() {
+        return PERCEPTION.active();
+    }
+
+    /** 供 EnemyHudLayer 同步屏角呼吸强度。 */
+    public static float currentPerceptionPulse() {
+        return lastPerceptionPulse;
     }
 
     @SubscribeEvent
@@ -49,6 +79,9 @@ public final class EnemyEffects {
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
         if (level == null || minecraft.player == null) {
+            PERCEPTION.reset();
+            lastPerceptionPulse = 0.0F;
+            lastPulseCycle = Long.MIN_VALUE;
             return;
         }
         CameraRenderState camera = event.getLevelRenderState().cameraRenderState;
@@ -60,9 +93,14 @@ public final class EnemyEffects {
             return;
         }
 
+        float partialTick = minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         double seconds = (Util.getMillis() % 7_200_000L) / 1000.0D;
+        Vec3 playerPos = minecraft.player.getPosition(partialTick);
+
         java.util.List<TrialHumanoid> telegraphs = null;
         java.util.List<TrialHumanoid> casters = null;
+        java.util.List<TrialHumanoid> supports = null;
+        java.util.List<TrialHumanoid> archers = null;
         for (Entity entity : level.entitiesForRendering()) {
             if (!(entity instanceof TrialHumanoid humanoid) || !humanoid.isAlive()) {
                 continue;
@@ -80,8 +118,72 @@ public final class EnemyEffects {
                 }
                 telegraphs.add(humanoid);
             }
+            if (humanoid.getKind() == EnemyKind.M5_SUPPORT
+                    && (humanoid.getLinkAId() > 0 || humanoid.getLinkBId() > 0)) {
+                if (supports == null) {
+                    supports = new ArrayList<>();
+                }
+                supports.add(humanoid);
+            }
+            if (humanoid.getKind() == EnemyKind.M7_ARCHER
+                    && humanoid.getLockStage() != EnemyLock.Stage.IDLE
+                    && humanoid.getLockStage() != EnemyLock.Stage.RECOVER
+                    && humanoid.getLockTargetId() > 0) {
+                if (archers == null) {
+                    archers = new ArrayList<>();
+                }
+                archers.add(humanoid);
+            }
         }
-        if (telegraphs == null && casters == null) {
+
+        // ---- S26.2 玩家低理智「异常感知」：回差状态机 + 连续帧间插值脉冲波（纯逻辑在 Perception）。
+        double sanityRatio = ClientStats.sanity(minecraft.player)
+                / Math.max(1.0E-9D, ClientStats.maxSanity());
+        boolean perceptionOn = PERCEPTION.update(sanityRatio);
+        double continuousTick = level.getGameTime() + partialTick;
+        float pulse = perceptionOn ? Perception.pulseIntensity(continuousTick) : 0.0F;
+        float wave = perceptionOn ? Perception.scanWaveProgress(continuousTick) : 0.0F;
+        lastPerceptionPulse = pulse;
+
+        List<TrialHumanoid> residuals = null;
+        if (perceptionOn && pulse > 0.0F) {
+            List<Perception.Candidate> candidates = new ArrayList<>();
+            Map<Integer, TrialHumanoid> byId = new HashMap<>();
+            for (Entity entity : level.entitiesForRendering()) {
+                if (!(entity instanceof TrialHumanoid humanoid) || !humanoid.isAlive()) {
+                    continue;
+                }
+                double distance = Math.sqrt(humanoid.distanceToSqr(minecraft.player));
+                boolean enraged = (humanoid.getFlags() & TrialHumanoid.FLAG_ENRAGED) != 0;
+                boolean mutated = humanoid.isMutated() || humanoid.getKind() == EnemyKind.M1_FERAL;
+                candidates.add(new Perception.Candidate(humanoid.getId(), humanoid.getKind(),
+                        distance, enraged, mutated));
+                byId.put(humanoid.getId(), humanoid);
+            }
+            for (Perception.Candidate selected : Perception.selectTargets(candidates)) {
+                TrialHumanoid humanoid = byId.get(selected.entityId());
+                if (humanoid != null) {
+                    if (residuals == null) {
+                        residuals = new ArrayList<>();
+                    }
+                    residuals.add(humanoid);
+                }
+            }
+            // 新一轮感知脉冲起波时：给一声极轻的低频回响，让玩家清楚是自己的低理智扫出了异常。
+            long cycle = Math.floorDiv(level.getGameTime(), Perception.PULSE_PERIOD_TICKS);
+            long phase = Math.floorMod(level.getGameTime(), Perception.PULSE_PERIOD_TICKS);
+            if (phase < 3 && cycle != lastPulseCycle) {
+                lastPulseCycle = cycle;
+                float vol = (residuals != null && !residuals.isEmpty()) ? 0.30F : 0.14F;
+                level.playLocalSound(playerPos.x, playerPos.y + 1.0D, playerPos.z,
+                        SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.AMBIENT,
+                        vol, 0.52F, false);
+            }
+        }
+
+        boolean drawWave = perceptionOn && wave > 0.0F && wave < 1.0F;
+        if (telegraphs == null && casters == null && supports == null && archers == null
+                && residuals == null && !drawWave) {
             return;
         }
 
@@ -96,7 +198,7 @@ public final class EnemyEffects {
             buffers.endBatch(RenderTypes.debugQuads());
         }
 
-        // Pass 2：清晰发光边框 / 进度线 / 敌方法阵 —— 使用 RenderTypes.dragonRays()（TRIANGLES，统一经 RuneGeometry.quad 提交 6 顶点）
+        // Pass 2：清晰发光边框 / 进度线 / 敌方法阵 / 光丝 / 观测光束 / 异常感知 —— RenderTypes.dragonRays()（TRIANGLES，6 顶点）
         VertexConsumer lineVc = buffers.getBuffer(RenderTypes.dragonRays());
         if (telegraphs != null) {
             for (TrialHumanoid humanoid : telegraphs) {
@@ -107,6 +209,45 @@ public final class EnemyEffects {
             for (TrialHumanoid humanoid : casters) {
                 drawSeal(lineVc, pose, camera.pos, humanoid,
                         humanoid.getCombatPose() == CombatPose.CAST_OVERDRAFT, seconds);
+            }
+        }
+        // S26.2 M5 双光丝（金白 #FFE699 / 青蓝 #50EBF2）：全程 partialTick 插值。
+        if (supports != null) {
+            for (TrialHumanoid support : supports) {
+                drawLinks(lineVc, pose, camera.pos, level, support, seconds, partialTick);
+            }
+        }
+        // S26.2 M7 观测长弓手：世界空间弓梢观测光束（CONFIRMED 阶段凝固为固定红线，可横移走出弹道）。
+        if (archers != null) {
+            for (TrialHumanoid archer : archers) {
+                drawArcherSightBeam(lineVc, pose, camera.pos, level, archer, seconds, partialTick);
+            }
+        }
+        // S26.2 低理智异常感知：玩家脚下扩散的淡紫扫描波 + 差异化异常真身残影（保留深度测试，不穿墙）。
+        if (drawWave) {
+            drawPerceptionWave(lineVc, pose, camera.pos, playerPos, wave);
+        }
+        if (residuals != null) {
+            double waveRadius = wave * Perception.RADIUS;
+            for (TrialHumanoid humanoid : residuals) {
+                Vec3 mobPos = humanoid.getPosition(partialTick);
+                double dist = mobPos.distanceTo(playerPos);
+                if (dist > waveRadius + 1.5D) {
+                    continue;
+                }
+                float reveal = Mth.clamp((float) ((waveRadius + 1.5D - dist) / 2.5D), 0.0F, 1.0F);
+                float alpha = pulse * reveal;
+                if (alpha <= 0.01F) {
+                    continue;
+                }
+                float bodyYaw = Mth.rotLerp(partialTick, humanoid.yBodyRotO, humanoid.yBodyRot);
+                switch (humanoid.getKind()) {
+                    case M4_OVERDRAFT -> drawOverdraftLeak(lineVc, pose, camera.pos, mobPos, alpha, seconds);
+                    case M2_OPPORTUNIST -> drawOpportunistPhantom(lineVc, pose, camera.pos,
+                            mobPos, bodyYaw, alpha, seconds);
+                    default -> drawDisguisedPhantom(lineVc, pose, camera.pos,
+                            mobPos, bodyYaw, alpha, seconds);
+                }
             }
         }
         buffers.endBatch(RenderTypes.dragonRays());
@@ -371,6 +512,549 @@ public final class EnemyEffects {
         RuneGeometry.enemySeal(vc, pose.last(), 0.95D * grow, profile.tierCap(),
                 seconds, overdraft, gap, alpha);
         pose.popPose();
+    }
+
+    // ============================================================ S26.2 M5 双光丝
+
+    private static void drawLinks(VertexConsumer vc, PoseStack pose, Vec3 cam, ClientLevel level,
+                                  TrialHumanoid support, double seconds, float partialTick) {
+        drawLink(vc, pose, cam, level, support, support.getLinkAId(), support.getLinkAType(), seconds, partialTick);
+        drawLink(vc, pose, cam, level, support, support.getLinkBId(), support.getLinkBType(), seconds, partialTick);
+    }
+
+    private static void drawLink(VertexConsumer vc, PoseStack pose, Vec3 cam, ClientLevel level,
+                                 TrialHumanoid support, int targetId, EnemyLinks.LinkType type,
+                                 double seconds, float partialTick) {
+        if (targetId <= 0 || type == null || type == EnemyLinks.LinkType.NONE) {
+            return;
+        }
+        Entity target = level.getEntity(targetId);
+        if (target == null) {
+            return;
+        }
+        // 护盾金白 #FFE699；回蓝青蓝 #50EBF2。
+        int rgb = type == EnemyLinks.LinkType.SHIELD ? 0xFFE699 : 0x50EBF2;
+        Vec3 sp = support.getPosition(partialTick);
+        Vec3 tp = target.getPosition(partialTick);
+        double sy = sp.y + 1.55D + (support.getKind() == EnemyKind.M5_SUPPORT ? 0.5D : 0.0D);
+        double sx = sp.x;
+        double sz = sp.z;
+        double ty = tp.y + 1.05D;
+        double tx = tp.x;
+        double tz = tp.z;
+
+        // 中心亮线 + 半透明外沿（同为 6 顶点 TRIANGLES 通道，只走 RuneGeometry 之外的 3D 三角条带）。
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+        drawRibbon(vc, mat, cam, sx, sy, sz, tx, ty, tz, 0.065D, rgb, 0.28D);
+        drawRibbon(vc, mat, cam, sx, sy, sz, tx, ty, tz, 0.020D, rgb, 0.95D);
+        // 沿连线移动的短能量节（表达流向：辅策体 -> 目标）。
+        for (int i = 0; i < 3; i++) {
+            double t0 = (seconds * 0.55D + i / 3.0D) % 1.0D;
+            double t1 = Math.min(1.0D, t0 + 0.075D);
+            if (t1 <= t0 + 1.0E-4D) {
+                continue;
+            }
+            double ax = sx + (tx - sx) * t0;
+            double ay = sy + (ty - sy) * t0;
+            double az = sz + (tz - sz) * t0;
+            double bx = sx + (tx - sx) * t1;
+            double by = sy + (ty - sy) * t1;
+            double bz = sz + (tz - sz) * t1;
+            drawRibbon(vc, mat, cam, ax, ay, az, bx, by, bz, 0.060D, rgb, 0.86D);
+        }
+        pose.popPose();
+
+        // 目标脚下端点圆环 + 躯干端点圆环（XZ 平面，全部经 RuneGeometry.quad 提交）。
+        pose.pushPose();
+        pose.translate(tx - cam.x, tp.y + 0.06D - cam.y, tz - cam.z);
+        PoseStack.Pose footMat = pose.last();
+        drawLocalRing(vc, footMat, 0.82D, 0.038D, rgb, 0.80D, 36);
+        drawLocalRing(vc, footMat, 0.58D, 0.018D, rgb, 0.42D, 28);
+        pose.popPose();
+        pose.pushPose();
+        pose.translate(tx - cam.x, tp.y + 1.08D - cam.y, tz - cam.z);
+        drawLocalRing(vc, pose.last(), 0.42D, 0.022D, rgb, 0.66D, 28);
+        pose.popPose();
+    }
+
+    /**
+     * 渲染类型校验结论：{@code RenderTypes.dragonRays()} 的管线是
+     * {@code LESS_THAN_OR_EQUAL} 深度测试（只关深度写入，不关深度测试），
+     * 所以光丝 / 缩环 / 感知残影都保留遮挡关系，不会穿实体墙。
+     */
+    private static void drawRibbon(VertexConsumer vc, PoseStack.Pose mat, Vec3 cam,
+                                   double ax, double ay, double az,
+                                   double bx, double by, double bz,
+                                   double halfWidth, int rgb, double alpha) {
+        double dx = bx - ax;
+        double dy = by - ay;
+        double dz = bz - az;
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1.0E-6D) {
+            return;
+        }
+        dx /= len;
+        dy /= len;
+        dz /= len;
+        double mx = (ax + bx) * 0.5D;
+        double my = (ay + by) * 0.5D;
+        double mz = (az + bz) * 0.5D;
+        double vx = cam.x - mx;
+        double vy = cam.y - my;
+        double vz = cam.z - mz;
+        // side = dir × view：让条带永远面向镜头。
+        double sx = dy * vz - dz * vy;
+        double sy = dz * vx - dx * vz;
+        double sz = dx * vy - dy * vx;
+        double sl = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        if (sl < 1.0E-6D) {
+            sx = -dz;
+            sy = 0.0D;
+            sz = dx;
+            sl = Math.sqrt(sx * sx + sz * sz);
+            if (sl < 1.0E-6D) {
+                return;
+            }
+        }
+        sx = sx / sl * halfWidth;
+        sy = sy / sl * halfWidth;
+        sz = sz / sl * halfWidth;
+        triQuad(vc, mat,
+                ax + sx, ay + sy, az + sz,
+                ax - sx, ay - sy, az - sz,
+                bx - sx, by - sy, bz - sz,
+                bx + sx, by + sy, bz + sz,
+                RuneGeometry.color(rgb, alpha));
+    }
+
+    /** 6 顶点（两个三角形）的双面 3D 四边形，只允许提交给 TRIANGLES 管线（dragonRays）。 */
+    private static void triQuad(VertexConsumer vc, PoseStack.Pose mat,
+                                double ax, double ay, double az,
+                                double bx, double by, double bz,
+                                double cx, double cy, double cz,
+                                double dx, double dy, double dz, int argb) {
+        int a = (argb >>> 24) & 0xFF;
+        if (a <= 0) {
+            return;
+        }
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        // 正面
+        vc.addVertex(mat, (float) ax, (float) ay, (float) az).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) bx, (float) by, (float) bz).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) cx, (float) cy, (float) cz).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) ax, (float) ay, (float) az).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) cx, (float) cy, (float) cz).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) dx, (float) dy, (float) dz).setColor(r, g, b, a);
+        // 反面（dragonRays 可能剔除背面）
+        vc.addVertex(mat, (float) ax, (float) ay, (float) az).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) cx, (float) cy, (float) cz).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) bx, (float) by, (float) bz).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) ax, (float) ay, (float) az).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) dx, (float) dy, (float) dz).setColor(r, g, b, a);
+        vc.addVertex(mat, (float) cx, (float) cy, (float) cz).setColor(r, g, b, a);
+    }
+
+    /** 平放在局部 y=0 的圆环（调用方已把 pose 平移到圆心）。 */
+    private static void drawLocalRing(VertexConsumer vc, PoseStack.Pose mat,
+                                      double radius, double halfWidth, int rgb, double alpha, int segs) {
+        int argb = RuneGeometry.color(rgb, alpha);
+        double step = Math.PI * 2.0D / segs;
+        for (int i = 0; i < segs; i++) {
+            double a0 = i * step;
+            double a1 = a0 + step;
+            double c0 = Math.cos(a0);
+            double s0 = Math.sin(a0);
+            double c1 = Math.cos(a1);
+            double s1 = Math.sin(a1);
+            RuneGeometry.quad(vc, mat,
+                    c0 * (radius - halfWidth), s0 * (radius - halfWidth),
+                    c0 * (radius + halfWidth), s0 * (radius + halfWidth),
+                    c1 * (radius + halfWidth), s1 * (radius + halfWidth),
+                    c1 * (radius - halfWidth), s1 * (radius - halfWidth),
+                    argb);
+        }
+    }
+
+    // ============================================================ S26.2 M7 世界空间观测光束
+
+    /**
+     * M7 观测长弓手的世界空间立体预警（配合 {@link EnemyHudLayer} 的准星外圈方向弧使用）：
+     * <ul>
+     *   <li>{@code DETECT}：弓梢亮起琥珀瞄准星芒；</li>
+     *   <li>{@code LOCKING}：从弓梢连向目标胸口的细琥珀/橘色观测线（遇实体方块即截断）；若躲入掩体衰减，变为断续灰青闪烁；</li>
+     *   <li>{@code CONFIRMED}（最后 8 tick）：立刻沿服务端冻结方向凝固为高亮红橙弹道线 + 白芯，不再跟随玩家，
+     *       玩家横移一步即可肉眼看见自己走出红线轨迹！</li>
+     * </ul>
+     */
+    private static void drawArcherSightBeam(VertexConsumer vc, PoseStack pose, Vec3 cam, ClientLevel level,
+                                            TrialHumanoid archer, double seconds, float partialTick) {
+        EnemyLock.Stage stage = archer.getLockStage();
+        if (stage == null || stage == EnemyLock.Stage.IDLE || stage == EnemyLock.Stage.RECOVER) {
+            return;
+        }
+        Entity target = level.getEntity(archer.getLockTargetId());
+        if (target == null) {
+            return;
+        }
+
+        Vec3 archerPos = archer.getPosition(partialTick);
+        Vec3 targetPos = target.getPosition(partialTick);
+        Vec3 eye = archerPos.add(0.0D, archer.getEyeHeight(), 0.0D);
+        Vec3 targetAim = targetPos.add(0.0D, target.getBbHeight() * 0.62D, 0.0D);
+
+        Vec3 liveDir = targetAim.subtract(eye);
+        double liveDist = liveDir.length();
+        if (liveDist < 1.0E-4D) {
+            return;
+        }
+        liveDir = liveDir.scale(1.0D / liveDist);
+        Vec3 bowTip = eye.add(liveDir.scale(0.55D)).add(0.0D, -0.10D, 0.0D);
+
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+
+        final int amber = 0xFFC24B;
+        final int orange = 0xFF8A3D;
+        final int redOrange = 0xFF4D36;
+
+        switch (stage) {
+            case DETECT -> {
+                // 弓梢亮起旋转琥珀十字星芒。
+                double r = 0.22D + 0.05D * Math.sin(seconds * 12.0D);
+                drawStarPoint(vc, mat, cam, bowTip, r, amber, 0.85D);
+            }
+            case LOCKING -> {
+                float prog = Mth.clamp(archer.getLockProgress(), 0.0F, 1.0F);
+                boolean decaying = archer.isLockDecaying();
+                BlockHitResult clip = level.clip(new ClipContext(
+                        bowTip, targetAim, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, archer));
+                Vec3 end = clip.getType() != HitResult.Type.MISS ? clip.getLocation() : targetAim;
+
+                if (decaying) {
+                    // 掩体遮挡双倍衰减中：光束断成冷青灰碎段，直观显示视线被挡住、正在脱锁。
+                    int segs = 6;
+                    for (int i = 0; i < segs; i += 2) {
+                        double t0 = i / (double) segs;
+                        double t1 = (i + 0.8D) / (double) segs;
+                        Vec3 a = bowTip.lerp(end, t0);
+                        Vec3 b = bowTip.lerp(end, t1);
+                        drawRibbon(vc, mat, cam, a.x, a.y, a.z, b.x, b.y, b.z, 0.018D, 0x94CBE8, 0.55D);
+                    }
+                } else {
+                    double outerW = Mth.lerp(prog, 0.042D, 0.020D);
+                    double coreW = Mth.lerp(prog, 0.014D, 0.008D);
+                    int rgb = prog < 0.55F ? amber : orange;
+                    double alpha = Mth.lerp(prog, 0.36D, 0.82D);
+                    drawRibbon(vc, mat, cam, bowTip.x, bowTip.y, bowTip.z, end.x, end.y, end.z,
+                            outerW, rgb, alpha * 0.45D);
+                    drawRibbon(vc, mat, cam, bowTip.x, bowTip.y, bowTip.z, end.x, end.y, end.z,
+                            coreW, rgb, alpha);
+                    drawStarPoint(vc, mat, cam, bowTip, 0.18D + 0.12D * prog, rgb, 0.90D);
+                }
+            }
+            case CONFIRMED -> {
+                // 使用服务端进入 CONFIRMED 瞬间锁死的固定方向，不再追踪玩家！
+                Vec3 fixedDir = new Vec3(archer.getLockDirX(), archer.getLockDirY(), archer.getLockDirZ());
+                if (fixedDir.lengthSqr() < 1.0E-5D) {
+                    fixedDir = liveDir;
+                } else {
+                    fixedDir = fixedDir.normalize();
+                }
+                Vec3 origin = eye.add(fixedDir.scale(0.55D)).add(0.0D, -0.10D, 0.0D);
+                Vec3 far = origin.add(fixedDir.scale(EnemyLock.DEFAULT_CONFIG.range()));
+                BlockHitResult clip = level.clip(new ClipContext(
+                        origin, far, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, archer));
+                Vec3 end = clip.getType() != HitResult.Type.MISS ? clip.getLocation() : far;
+
+                drawRibbon(vc, mat, cam, origin.x, origin.y, origin.z, end.x, end.y, end.z,
+                        0.048D, redOrange, 0.42D);
+                drawRibbon(vc, mat, cam, origin.x, origin.y, origin.z, end.x, end.y, end.z,
+                        0.018D, redOrange, 0.96D);
+                drawRibbon(vc, mat, cam, origin.x, origin.y, origin.z, end.x, end.y, end.z,
+                        0.007D, 0xFFFFFF, 0.90D);
+                drawStarPoint(vc, mat, cam, origin, 0.30D, redOrange, 0.96D);
+            }
+            default -> {
+            }
+        }
+        pose.popPose();
+    }
+
+    private static void drawStarPoint(VertexConsumer vc, PoseStack.Pose mat, Vec3 cam,
+                                      Vec3 center, double r, int rgb, double alpha) {
+        drawRibbon(vc, mat, cam, center.x - r, center.y, center.z,
+                center.x + r, center.y, center.z, 0.022D, rgb, alpha);
+        drawRibbon(vc, mat, cam, center.x, center.y - r, center.z,
+                center.x, center.y + r, center.z, 0.022D, rgb, alpha);
+        drawRibbon(vc, mat, cam, center.x, center.y, center.z - r,
+                center.x, center.y, center.z + r, 0.022D, rgb, alpha);
+    }
+
+    // ============================================================ S26.2 低理智异常感知扫描波与残影
+
+    /** 玩家脚下扩散的淡紫细扫描环（0 → 16 格），扫过异常目标瞬间点亮它们的真实破绽残影。 */
+    private static void drawPerceptionWave(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                           Vec3 playerPos, float wave) {
+        double radius = Math.max(0.6D, wave * Perception.RADIUS);
+        double fade = wave < 0.15F ? (wave / 0.15D) : (1.0D - (wave - 0.15D) / 0.85D);
+        double alpha = Mth.clamp(fade, 0.0D, 1.0D) * 0.58D;
+        if (alpha <= 0.01D) {
+            return;
+        }
+        pose.pushPose();
+        pose.translate(playerPos.x - cam.x, playerPos.y + 0.08D - cam.y, playerPos.z - cam.z);
+        PoseStack.Pose mat = pose.last();
+        drawLocalRing(vc, mat, radius, 0.075D, 0xC696FF, alpha, 64);
+        if (radius > 1.2D) {
+            drawLocalRing(vc, mat, radius - 0.55D, 0.030D, 0x9B6BFF, alpha * 0.45D, 56);
+        }
+        pose.popPose();
+    }
+
+    /**
+     * M1_DISGUISED（未暴走伪装清醒体）的真实破绽残影：
+     * 在它身侧错位闪现一帧「弓背前扑、歪头张爪、双目微红」的暗紫猎杀虚影，一眼剧透它的伪装！
+     */
+    private static void drawDisguisedPhantom(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                             Vec3 mobPos, float yawDegrees, float intensity,
+                                             double seconds) {
+        float a = Mth.clamp(intensity, 0.0F, 1.0F);
+        if (a <= 0.01F) {
+            return;
+        }
+        double yaw = Math.toRadians(yawDegrees);
+        double fx = -Math.sin(yaw);
+        double fz = Math.cos(yaw);
+        double rx = Math.cos(yaw);
+        double rz = Math.sin(yaw);
+        // 微微错位到身体前右方 0.42 格，像灵魂/真身迫不及待要扑出去。
+        double jitter = 0.03D * Math.sin(seconds * 26.0D);
+        double ox = mobPos.x + rx * 0.36D + fx * (0.28D + jitter);
+        double oy = mobPos.y;
+        double oz = mobPos.z + rz * 0.36D + fz * (0.28D + jitter);
+
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+        int mainRgb = 0xC696FF;
+        int clawRgb = 0xF472B6;
+        double baseA = 0.88D * a;
+
+        // 弓背脊柱 + 宽肩（明显前倾 35° 的扑杀姿势）
+        double hipX = ox - fx * 0.12D, hipY = oy + 0.82D, hipZ = oz - fz * 0.12D;
+        double shX = ox + fx * 0.28D, shY = oy + 1.38D, shZ = oz + fz * 0.28D;
+        drawRibbon(vc, mat, cam, hipX, hipY, hipZ, shX, shY, shZ, 0.038D, mainRgb, baseA * 0.85D);
+        double lShX = shX - rx * 0.42D, lShZ = shZ - rz * 0.42D;
+        double rShX = shX + rx * 0.42D, rShZ = shZ + rz * 0.42D;
+        drawRibbon(vc, mat, cam, lShX, shY, lShZ, rShX, shY, rShZ, 0.034D, mainRgb, baseA);
+
+        // 歪头轮廓 + 一对醒目紫红眼裂
+        double headX = shX + fx * 0.18D + rx * 0.08D;
+        double headY = shY + 0.30D;
+        double headZ = shZ + fz * 0.18D + rz * 0.08D;
+        double hr = 0.24D;
+        drawRibbon(vc, mat, cam, headX - rx * hr, headY + hr, headZ - rz * hr,
+                headX + rx * hr, headY + hr, headZ + rz * hr, 0.026D, mainRgb, baseA);
+        drawRibbon(vc, mat, cam, headX - rx * hr, headY - hr * 0.8D, headZ - rz * hr,
+                headX + rx * hr, headY - hr * 0.8D, headZ + rz * hr, 0.026D, mainRgb, baseA);
+        drawRibbon(vc, mat, cam, headX - rx * hr, headY - hr * 0.8D, headZ - rz * hr,
+                headX - rx * hr, headY + hr, headZ - rz * hr, 0.026D, mainRgb, baseA);
+        drawRibbon(vc, mat, cam, headX + rx * hr, headY - hr * 0.8D, headZ + rz * hr,
+                headX + rx * hr, headY + hr, headZ + rz * hr, 0.026D, mainRgb, baseA);
+        // 双目微光（朝前偏出）
+        double eyeY = headY + 0.04D;
+        double eyeFX = headX + fx * 0.16D, eyeFZ = headZ + fz * 0.16D;
+        drawRibbon(vc, mat, cam, eyeFX - rx * 0.14D, eyeY, eyeFZ - rz * 0.14D,
+                eyeFX - rx * 0.04D, eyeY + 0.03D, eyeFZ - rz * 0.04D, 0.032D, 0xFF5678, baseA);
+        drawRibbon(vc, mat, cam, eyeFX + rx * 0.04D, eyeY + 0.03D, eyeFZ + rz * 0.04D,
+                eyeFX + rx * 0.14D, eyeY, eyeFZ + rz * 0.14D, 0.032D, 0xFF5678, baseA);
+
+        // 双臂向前下方张爪扑出 + 三道锋利爪痕
+        double lHandX = lShX + fx * 0.72D, lHandY = oy + 0.92D, lHandZ = lShZ + fz * 0.72D;
+        double rHandX = rShX + fx * 0.72D, rHandY = oy + 0.92D, rHandZ = rShZ + fz * 0.72D;
+        drawRibbon(vc, mat, cam, lShX, shY, lShZ, lHandX, lHandY, lHandZ, 0.030D, mainRgb, baseA);
+        drawRibbon(vc, mat, cam, rShX, shY, rShZ, rHandX, rHandY, rHandZ, 0.030D, mainRgb, baseA);
+        for (int c = -1; c <= 1; c++) {
+            double spread = c * 0.10D;
+            drawRibbon(vc, mat, cam, lHandX, lHandY, lHandZ,
+                    lHandX + fx * 0.34D + rx * spread, lHandY - 0.16D, lHandZ + fz * 0.34D + rz * spread,
+                    0.024D, clawRgb, baseA);
+            drawRibbon(vc, mat, cam, rHandX, rHandY, rHandZ,
+                    rHandX + fx * 0.34D + rx * spread, rHandY - 0.16D, rHandZ + fz * 0.34D + rz * spread,
+                    0.024D, clawRgb, baseA);
+        }
+        pose.popPose();
+    }
+
+    /**
+     * M2_OPPORTUNIST（假重刃/投机者）的真实破绽残影：
+     * 在其躯干与大剑旁闪现一道青紫「反手快扫弧刃」+ 后撤残线，剧透它并非笨重下劈而是反手横扫！
+     */
+    private static void drawOpportunistPhantom(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                               Vec3 mobPos, float yawDegrees, float intensity,
+                                               double seconds) {
+        float a = Mth.clamp(intensity, 0.0F, 1.0F);
+        if (a <= 0.01F) {
+            return;
+        }
+        double yaw = Math.toRadians(yawDegrees);
+        double baseA = 0.90D * a;
+
+        // 水平腰际的青紫反手横扫弧刃（半径 1.45 格，横跨 170°，明显区别于真重刃的正面下劈）
+        pose.pushPose();
+        pose.translate(mobPos.x - cam.x, mobPos.y + 1.12D - cam.y, mobPos.z - cam.z);
+        PoseStack.Pose arcMat = pose.last();
+        double sweepShift = Math.sin(seconds * 5.0D) * 0.18D;
+        double start = yaw - Math.toRadians(85.0D) + sweepShift;
+        double end = yaw + Math.toRadians(85.0D) + sweepShift;
+        drawTriArc(vc, arcMat, start, end, 1.28D, 1.56D, 24, 0x73ECF3, (float) (baseA * 0.85D));
+        drawTriArc(vc, arcMat, start + 0.15D, end - 0.15D, 1.06D, 1.22D, 20, 0xC696FF, (float) (baseA * 0.65D));
+        pose.popPose();
+
+        // 补两道向后的敏捷撤步残影线，提示「打完即退」特性。
+        double fx = -Math.sin(yaw);
+        double fz = Math.cos(yaw);
+        double rx = Math.cos(yaw);
+        double rz = Math.sin(yaw);
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+        for (int side = -1; side <= 1; side += 2) {
+            double bx = mobPos.x + rx * side * 0.42D;
+            double bz = mobPos.z + rz * side * 0.42D;
+            drawRibbon(vc, mat, cam, bx, mobPos.y + 1.35D, bz,
+                    bx - fx * 0.95D, mobPos.y + 1.15D, bz - fz * 0.95D,
+                    0.028D, 0xC696FF, baseA * 0.78D);
+        }
+        pose.popPose();
+    }
+
+    /**
+     * 公共逆向扫描轮廓（淡紫色 {@code #C696FF} 的头部 / 肩部 / 刃部简约线框）。
+     * 同一条几何带也可供 S26.3 的 M12 拟态终端复用（把实体自身坐标与朝向传进来即可）。
+     *
+     * <p>所有线段都是 3D 相机朝向三角条带 + {@code dragonRays}（深度测试开启），
+     * 因此只会画在实体旁侧可见的一层，不会穿实体墙、不复制实体、不描矩形红框。
+     *
+     * @param x         实体脚底 x
+     * @param y         实体脚底 y
+     * @param z         实体脚底 z
+     * @param yawDegrees 实体躯干朝向（用于确定「旁侧」偏移的方向）
+     * @param scale     整体缩放
+     * @param intensity 0..1 脉冲强度（随它闪现 / 消散）
+     * @param rgb       线框颜色（异常感知用 0xC696FF）
+     */
+    public static void drawReverseScanSilhouette(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                                 double x, double y, double z, float yawDegrees,
+                                                 float scale, float intensity, int rgb) {
+        float a = Mth.clamp(intensity, 0.0F, 1.0F);
+        if (a <= 0.0F) {
+            return;
+        }
+        double yaw = Math.toRadians(yawDegrees);
+        // 旁侧微错位：实体右方 0.36 格；脉冲越弱越向上漂散。
+        double ox = x + Math.cos(yaw) * 0.36D * scale;
+        double oy = y + (1.0D - a) * 0.06D;
+        double oz = z + Math.sin(yaw) * 0.36D * scale;
+
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+        int col = RuneGeometry.color(rgb, 0.75D * a);
+        double hw = 0.27D * scale;
+        double top = oy + 2.02D * scale;
+        double bottom = oy + 1.48D * scale;
+        // 头部：上下面四边 + 四条竖棱。
+        for (int sx = -1; sx <= 1; sx += 2) {
+            for (int sz = -1; sz <= 1; sz += 2) {
+                double cx = ox + sx * hw;
+                double cz = oz + sz * hw;
+                drawRibbonColored(vc, mat, cam, cx, bottom, cz, cx, top, cz, 0.020D, col);
+                drawRibbonColored(vc, mat, cam, ox - hw, top, cz, ox + hw, top, cz, 0.018D, col);
+                drawRibbonColored(vc, mat, cam, ox - hw, bottom, cz, ox + hw, bottom, cz, 0.018D, col);
+            }
+        }
+        // 肩线：横跨双肩 + 两条向下的上臂轮廓。
+        double shoulder = oy + 1.34D * scale;
+        drawRibbonColored(vc, mat, cam, ox - 0.46D * scale, shoulder, oz,
+                ox + 0.46D * scale, shoulder, oz, 0.024D, col);
+        drawRibbonColored(vc, mat, cam, ox - 0.46D * scale, shoulder, oz,
+                ox - 0.40D * scale, oy + 0.90D * scale, oz, 0.020D, col);
+        drawRibbonColored(vc, mat, cam, ox + 0.46D * scale, shoulder, oz,
+                ox + 0.40D * scale, oy + 0.90D * scale, oz, 0.020D, col);
+        // 刃部：从右手向下斜出的简约剑刃线。
+        int bladeCol = RuneGeometry.color(rgb, 0.90D * a);
+        drawRibbonColored(vc, mat, cam, ox + 0.44D * scale, oy + 1.02D * scale, oz,
+                ox + 0.72D * scale, oy + 0.34D * scale, oz, 0.026D, bladeCol);
+        drawRibbonColored(vc, mat, cam, ox + 0.36D * scale, oy + 0.98D * scale, oz,
+                ox + 0.56D * scale, oy + 1.02D * scale, oz, 0.022D, bladeCol);
+        pose.popPose();
+    }
+
+    private static void drawRibbonColored(VertexConsumer vc, PoseStack.Pose mat, Vec3 cam,
+                                          double ax, double ay, double az,
+                                          double bx, double by, double bz,
+                                          double halfWidth, int packedArgb) {
+        int a = (packedArgb >>> 24) & 0xFF;
+        if (a <= 0) {
+            return;
+        }
+        int rgb = packedArgb & 0xFFFFFF;
+        drawRibbon(vc, mat, cam, ax, ay, az, bx, by, bz, halfWidth, rgb, a / 255.0D);
+    }
+
+    /** M4_OVERDRAFT：周身向下剥落的加粗紫青能量螺旋 + 两段逆向崩裂符文环，直观表达「正在透支烧脑」。 */
+    private static void drawOverdraftLeak(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                          Vec3 mobPos, float intensity, double seconds) {
+        float a = Mth.clamp(intensity, 0.0F, 1.0F);
+        if (a <= 0.01F) {
+            return;
+        }
+        double rx = mobPos.x;
+        double ry = mobPos.y;
+        double rz = mobPos.z;
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+        for (int strand = 0; strand < 4; strand++) {
+            double baseAngle = seconds * 1.15D + strand * (Math.PI * 0.5D);
+            for (int dash = 0; dash < 5; dash++) {
+                double t = (seconds * 0.65D + dash * 0.20D + strand * 0.08D) % 1.0D;
+                double y0 = ry + 2.10D - t * 1.85D;
+                double y1 = y0 - 0.22D * (1.0D - t * 0.30D);
+                double angle0 = baseAngle + t * 3.4D;
+                double angle1 = angle0 + 0.36D;
+                double radius = 0.62D;
+                double x0 = rx + Math.cos(angle0) * radius;
+                double z0 = rz + Math.sin(angle0) * radius;
+                double x1 = rx + Math.cos(angle1) * radius;
+                double z1 = rz + Math.sin(angle1) * radius;
+                int rgb = ((dash + strand) & 1) == 0 ? 0xC696FF : 0x50EBF2;
+                double alpha = a * (0.94D - t * 0.35D);
+                drawRibbon(vc, mat, cam, x0, y0, z0, x1, y1, z1, 0.042D, rgb, alpha);
+            }
+        }
+        pose.popPose();
+
+        // 胸口 / 头顶两圈逆向崩裂的微小紫青符文碎片环。
+        for (int ring = 0; ring < 2; ring++) {
+            pose.pushPose();
+            pose.translate(rx - cam.x, ry + (ring == 0 ? 1.25D : 1.92D) - cam.y, rz - cam.z);
+            PoseStack.Pose rMat = pose.last();
+            double spin = -seconds * (ring == 0 ? 1.8D : 2.5D);
+            double rad = ring == 0 ? 0.78D : 0.52D;
+            for (int seg = 0; seg < 3; seg++) {
+                double a0 = spin + seg * (Math.PI * 2.0D / 3.0D);
+                drawTriArc(vc, rMat, a0, a0 + 1.15D, rad - 0.032D, rad + 0.032D, 8,
+                        ring == 0 ? 0xC696FF : 0x50EBF2, a * 0.85F);
+            }
+            pose.popPose();
+        }
     }
 
     private static double smooth(float t) {

@@ -15,6 +15,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -25,6 +26,8 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.arrow.Arrow;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -36,10 +39,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * {@code ew:trial_humanoid} —— S26.1 六只试手小怪共用的服务端权威实体。
+ * {@code ew:trial_humanoid} —— S26.2 八只试手小怪共用的服务端权威实体。
  *
  * <p>一个实体类型 + 一个 {@link EnemyKind} 同步字段，靠数据表切换数值与武器。
- * 所有资源、计时、攻击判定、透支与异化都只在这里 / {@link EnemyGoals} 里跑。
+ * 所有资源、计时、攻击判定、透支与异化、M5 双光丝、M7 视线锁定与射击都只在这里 /
+ * {@link EnemyGoals} / {@link EnemyLinks} / {@link EnemyLock} 里跑。
  * 客户端只读 {@code SynchedEntityData} 渲染。
  */
 public class TrialHumanoid extends Monster {
@@ -60,6 +64,35 @@ public class TrialHumanoid extends Monster {
             SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.BYTE);
     private static final EntityDataAccessor<Integer> DATA_TARGET_ID =
             SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
+    /** M5 金白护盾光丝目标 id（0 = 空槽）。 */
+    private static final EntityDataAccessor<Integer> DATA_LINK_A_ID =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<String> DATA_LINK_A_TYPE =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.STRING);
+    /** M5 青蓝回蓝光丝目标 id（0 = 空槽）。 */
+    private static final EntityDataAccessor<Integer> DATA_LINK_B_ID =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<String> DATA_LINK_B_TYPE =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.STRING);
+    /** M7 锁定阶段（{@link EnemyLock.Stage} 名称）。 */
+    private static final EntityDataAccessor<String> DATA_LOCK_STAGE =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.STRING);
+    /** M7 锁定进度 0..1（LOCKING 阶段内环收缩用）。 */
+    private static final EntityDataAccessor<Float> DATA_LOCK_PROGRESS =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.FLOAT);
+    /** M7 被锁定目标实体 id。 */
+    private static final EntityDataAccessor<Integer> DATA_LOCK_TARGET_ID =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
+    /** M7 当前是否正在因掩体遮挡而双倍衰减锁定进度。 */
+    private static final EntityDataAccessor<Boolean> DATA_LOCK_DECAYING =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.BOOLEAN);
+    /** M7 进入 CONFIRMED 瞬间冻结下来的世界空间射击方向（供客户端画凝固红线）。 */
+    private static final EntityDataAccessor<Float> DATA_LOCK_DIR_X =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> DATA_LOCK_DIR_Y =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> DATA_LOCK_DIR_Z =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.FLOAT);
 
     /** 伪装清醒体已暴走。 */
     public static final int FLAG_ENRAGED = 1;
@@ -74,6 +107,10 @@ public class TrialHumanoid extends Monster {
 
     private static final double AGGRO_RANGE = 24.0D;
     private static final String DEBUG_TAG = "ew_debug_enemy";
+    /** M7 物理箭矢伤害（最终命中伤害 10.0）。 */
+    public static final double ARROW_DAMAGE = 10.0D;
+    /** M7 箭矢初速（blocks/tick）；弹道更直更快，配合 baseDamage = 10 / 3.1，命中结算恰好 = 10。 */
+    public static final double ARROW_SPEED = 3.1D;
 
     // ------------------------------------------------------------ 服务端状态
 
@@ -83,6 +120,14 @@ public class TrialHumanoid extends Monster {
     private boolean telegraphing;
     private boolean slashWindup;
     private boolean hyperArmor;
+    /** M5 双光丝连接板（仅服务端使用）。 */
+    private EnemyLinks.Board supportLinks = new EnemyLinks.Board();
+    /** M7 锁定状态机（仅服务端使用）。 */
+    private EnemyLock archerLock = new EnemyLock();
+    /** M7 是否处于掩体遮挡导致的双倍衰减中（仅服务端计算并同步给客户端）。 */
+    private boolean lockDecaying;
+    /** 回蓝光丝去重：同一 gameTime 只让第一只 M5 的 addMana 生效。 */
+    private long lastSupportManaTick = Long.MIN_VALUE;
 
     public TrialHumanoid(EntityType<? extends TrialHumanoid> type, Level level) {
         super(type, level);
@@ -115,6 +160,17 @@ public class TrialHumanoid extends Monster {
         builder.define(DATA_SANITY_RATIO, 1.0F);
         builder.define(DATA_FLAGS, (byte) 0);
         builder.define(DATA_TARGET_ID, 0);
+        builder.define(DATA_LINK_A_ID, 0);
+        builder.define(DATA_LINK_A_TYPE, EnemyLinks.LinkType.NONE.name());
+        builder.define(DATA_LINK_B_ID, 0);
+        builder.define(DATA_LINK_B_TYPE, EnemyLinks.LinkType.NONE.name());
+        builder.define(DATA_LOCK_STAGE, EnemyLock.Stage.IDLE.name());
+        builder.define(DATA_LOCK_PROGRESS, 0.0F);
+        builder.define(DATA_LOCK_TARGET_ID, 0);
+        builder.define(DATA_LOCK_DECAYING, false);
+        builder.define(DATA_LOCK_DIR_X, 0.0F);
+        builder.define(DATA_LOCK_DIR_Y, 0.0F);
+        builder.define(DATA_LOCK_DIR_Z, 0.0F);
     }
 
     // ------------------------------------------------------------ 读数（双端）
@@ -145,6 +201,60 @@ public class TrialHumanoid extends Monster {
 
     public int getTargetEntityId() {
         return this.entityData.get(DATA_TARGET_ID);
+    }
+
+    // ---- S26.2 M5 双光丝（客户端只读这四项做几何表现）
+
+    public int getLinkAId() {
+        return this.entityData.get(DATA_LINK_A_ID);
+    }
+
+    public EnemyLinks.LinkType getLinkAType() {
+        return EnemyLinks.LinkType.byName(this.entityData.get(DATA_LINK_A_TYPE));
+    }
+
+    public int getLinkBId() {
+        return this.entityData.get(DATA_LINK_B_ID);
+    }
+
+    public EnemyLinks.LinkType getLinkBType() {
+        return EnemyLinks.LinkType.byName(this.entityData.get(DATA_LINK_B_TYPE));
+    }
+
+    // ---- S26.2 M7 观测长弓手锁定状态（客户端只读这三项做脚下缩环预警）
+
+    public EnemyLock.Stage getLockStage() {
+        String raw = this.entityData.get(DATA_LOCK_STAGE);
+        for (EnemyLock.Stage stage : EnemyLock.Stage.values()) {
+            if (stage.name().equals(raw)) {
+                return stage;
+            }
+        }
+        return EnemyLock.Stage.IDLE;
+    }
+
+    public float getLockProgress() {
+        return this.entityData.get(DATA_LOCK_PROGRESS);
+    }
+
+    public int getLockTargetId() {
+        return this.entityData.get(DATA_LOCK_TARGET_ID);
+    }
+
+    public boolean isLockDecaying() {
+        return this.entityData.get(DATA_LOCK_DECAYING);
+    }
+
+    public float getLockDirX() {
+        return this.entityData.get(DATA_LOCK_DIR_X);
+    }
+
+    public float getLockDirY() {
+        return this.entityData.get(DATA_LOCK_DIR_Y);
+    }
+
+    public float getLockDirZ() {
+        return this.entityData.get(DATA_LOCK_DIR_Z);
     }
 
     public boolean isCastingPose() {
@@ -214,6 +324,16 @@ public class TrialHumanoid extends Monster {
         return this.vitals;
     }
 
+    /** 服务端 M5 光丝连接板（同包内 AI / 测试钩子用）。 */
+    public EnemyLinks.Board supportLinks() {
+        return this.supportLinks;
+    }
+
+    /** 服务端 M7 锁定状态机（同包内 AI 用）。 */
+    public EnemyLock archerLock() {
+        return this.archerLock;
+    }
+
     // ------------------------------------------------------------ 种类切换
 
     /**
@@ -228,10 +348,15 @@ public class TrialHumanoid extends Monster {
         if (!this.level().isClientSide()) {
             this.brain.setKind(kind);
             this.vitals = EnemyVitals.forProfile(EnemyProfile.of(kind));
+            this.supportLinks = new EnemyLinks.Board();
+            this.archerLock = new EnemyLock();
+            this.lastSupportManaTick = Long.MIN_VALUE;
             if (this.getHealth() > this.getMaxHealth()) {
                 this.setHealth(this.getMaxHealth());
             }
             publishBrain();
+            publishLinks();
+            publishLock();
         }
     }
 
@@ -272,6 +397,8 @@ public class TrialHumanoid extends Monster {
             case M1_DISGUISED -> new ItemStack(Items.IRON_SWORD);
             case M2_HEAVY, M2_OPPORTUNIST -> new ItemStack(Items.NETHERITE_SWORD);
             case M4_CASTER, M4_OVERDRAFT -> new ItemStack(EWMod.APPRENTICE_STAFF.get());
+            case M5_SUPPORT -> new ItemStack(Items.ENCHANTED_BOOK);
+            case M7_ARCHER -> new ItemStack(Items.BOW);
             default -> new ItemStack(Items.IRON_SWORD);
         };
     }
@@ -333,11 +460,18 @@ public class TrialHumanoid extends Monster {
 
     @Override
     public boolean hurtServer(ServerLevel level, DamageSource source, float amount) {
-        boolean hurt = super.hurtServer(level, source, amount);
+        // 服务端权威护盾减伤：同一目标无论挂了几条金白丝，每次受击只乘一次 0.75。
+        boolean shielded = EnemyLinkService.isShielded(level, this.getId());
+        float effective = EnemyLinkService.reduceDamage(amount, shielded);
+        boolean hurt = super.hurtServer(level, source, effective);
         if (!hurt) {
             return false;
         }
         EnemyKind kind = getKind();
+        if (kind == EnemyKind.M5_SUPPORT) {
+            // 辅策体被近身攻击命中：立刻断开全部光丝并进入 40 tick 恢复冷却。
+            breakSupportLinks(level);
+        }
         if (kind == EnemyKind.M1_DISGUISED || kind == EnemyKind.M2_OPPORTUNIST) {
             // 被打就记仇：伪装体会提前暴走，投机者会立刻反手。
             this.brain.provoke();
@@ -355,6 +489,19 @@ public class TrialHumanoid extends Monster {
         return true;
     }
 
+    /** M5 受击打断：清空连接、撤销目标身上的护盾名册、同步给客户端并进入 40 tick 冷却。 */
+    private void breakSupportLinks(ServerLevel level) {
+        List<EnemyLinks.Link> before = this.supportLinks.links();
+        this.supportLinks.onDamaged();
+        for (EnemyLinks.Link link : before) {
+            if (link.type() == EnemyLinks.LinkType.SHIELD) {
+                EnemyLinkService.clearShield(level, link.entityId());
+            }
+        }
+        publishLinks();
+        this.enemySound(SoundEvents.GLASS_BREAK, 0.55F, 1.35F);
+    }
+
     // ------------------------------------------------------------ AI 钩子
 
     @Override
@@ -363,7 +510,160 @@ public class TrialHumanoid extends Monster {
         this.brain.tick();
         retarget(level);
         ambientEffects(level);
+        tickKindAbilities(level);
         publishBrain();
+    }
+
+    // ------------------------------------------------------------ S26.2 M5 / M7 服务端能力
+
+    private void tickKindAbilities(ServerLevel level) {
+        EnemyKind kind = getKind();
+        if (kind == EnemyKind.M5_SUPPORT) {
+            brain.setPose(CombatPose.SUPPORT_CHANT);
+            tickSupportLinks(level);
+        } else if (kind == EnemyKind.M7_ARCHER) {
+            tickArcherLock(level);
+        }
+    }
+
+    /**
+     * M5 圣典辅策体：每 tick 扫描附近同族试手怪，把候选喂给纯逻辑
+     * {@link EnemyLinks.Board}（由它裁定资格 / 12 格 / 遮挡 12 tick / 受击 40 tick 冷却），
+     * 然后按连接结果结算服务端效果并同步四个光丝字段。
+     */
+    private void tickSupportLinks(ServerLevel level) {
+        List<EnemyLinks.Candidate> candidates = new ArrayList<>();
+        for (TrialHumanoid other : level.getEntitiesOfClass(TrialHumanoid.class,
+                this.getBoundingBox().inflate(EnemyLinks.MAX_DISTANCE + 4.0D), this::isFeralCandidate)) {
+            if (other == this) {
+                continue;
+            }
+            EnemyKind otherKind = other.getKind();
+            double distance = Math.sqrt(this.distanceToSqr(other));
+            candidates.add(new EnemyLinks.Candidate(other.getId(), otherKind, distance,
+                    this.hasLineOfSight(other), EnemyProfile.of(otherKind).manaMax(),
+                    other.isMutated()));
+        }
+        // 记住上一 tick 的护盾目标：若本 tick 因超距 / 遮挡 12 tick / 资格失效而断线，
+        // 立刻撤销服务端名册，不等 TTL 过期（「超距立即断线」连减伤也立即失效）。
+        List<Integer> previousShieldIds = new ArrayList<>(2);
+        for (EnemyLinks.Link old : this.supportLinks.links()) {
+            if (old.type() == EnemyLinks.LinkType.SHIELD) {
+                previousShieldIds.add(old.entityId());
+            }
+        }
+        this.supportLinks.tick(candidates);
+        for (int oldId : previousShieldIds) {
+            boolean stillShielded = false;
+            for (EnemyLinks.Link now : this.supportLinks.links()) {
+                if (now.entityId() == oldId && now.type() == EnemyLinks.LinkType.SHIELD) {
+                    stillShielded = true;
+                    break;
+                }
+            }
+            if (!stillShielded) {
+                EnemyLinkService.clearShield(level, oldId);
+            }
+        }
+
+        long now = level.getGameTime();
+        for (EnemyLinks.Link link : this.supportLinks.links()) {
+            if (!(level.getEntity(link.entityId()) instanceof TrialHumanoid target)) {
+                continue;
+            }
+            if (link.type() == EnemyLinks.LinkType.MANA) {
+                // 只走正常 vitals.addMana：延缓 M4_OVERDRAFT 的异化，不硬写异化发数。
+                target.receiveSupportMana(now, EnemyLinks.MANA_PER_TICK);
+            } else if (link.type() == EnemyLinks.LinkType.SHIELD) {
+                EnemyLinkService.markShield(level, target.getId(), now);
+            }
+        }
+        publishLinks();
+    }
+
+    /**
+     * 回蓝光丝的服务端结算入口（同一 gameTime 仅一只 M5 生效，杜绝叠加）。
+     * 内部只调用 {@link EnemyVitals#addMana(double)}；manaMax &lt;= 0 的 Relc 人造人是天然空操作。
+     */
+    public void receiveSupportMana(long gameTime, double amount) {
+        if (this.vitals.manaMax() <= 0.0D) {
+            return;
+        }
+        if (this.lastSupportManaTick == gameTime) {
+            return;
+        }
+        this.lastSupportManaTick = gameTime;
+        this.vitals.addMana(amount);
+    }
+
+    /**
+     * M7 观测长弓手：服务端权威地推进 {@link EnemyLock} 状态机（6 / 24 / 8 / 36 tick）、
+     * 校验掩体遮挡与出手前视线，并在收到未遮挡的 {@link EnemyLock.Shot} 时发射物理箭矢。
+     */
+    private void tickArcherLock(ServerLevel level) {
+        LivingEntity target = this.getTarget();
+        if (target == null || !target.isAlive()) {
+            this.archerLock.tick(0, 0.0D, false, false, 0.0D, 0.0D, 0.0D);
+            this.lockDecaying = false;
+            brain.setPose(CombatPose.IDLE);
+            publishLock();
+            return;
+        }
+        EnemyLock.Stage prevStage = this.archerLock.stage();
+        double distance = Math.sqrt(this.distanceToSqr(target));
+        Vec3 eye = this.getEyePosition();
+        Vec3 aim = target.getEyePosition();
+        boolean hasLos = this.hasLineOfSight(target);
+        boolean retreat = distance < this.archerLock.config().retreatDistance();
+        this.archerLock.tick(target.getId(), distance, hasLos, retreat,
+                aim.x - eye.x, aim.y - eye.y, aim.z - eye.z);
+        EnemyLock.Stage nextStage = this.archerLock.stage();
+        this.lockDecaying = !hasLos
+                && (nextStage == EnemyLock.Stage.DETECT || nextStage == EnemyLock.Stage.LOCKING);
+
+        // 进入 CONFIRMED 瞬间：在目标耳边播放清脆的满弦锁定提示音，提醒立刻横移或进掩体。
+        if (prevStage != EnemyLock.Stage.CONFIRMED && nextStage == EnemyLock.Stage.CONFIRMED) {
+            level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.CROSSBOW_LOADING_END.value(), SoundSource.HOSTILE, 0.80F, 1.45F);
+            level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.HOSTILE, 0.42F, 1.75F);
+        }
+        // 因躲入掩体双倍衰减而彻底脱锁：给玩家一声清脆的低音「脱锁成功」反馈。
+        if ((prevStage == EnemyLock.Stage.DETECT || prevStage == EnemyLock.Stage.LOCKING)
+                && nextStage == EnemyLock.Stage.IDLE && !hasLos) {
+            level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.55F, 0.55F);
+        }
+
+        EnemyLock.Shot shot = this.archerLock.takeShot();
+        if (shot != null && !shot.blocked()) {
+            // 被掩体挡住（blocked）时直接空放，不生成箭矢——绝不穿墙 / 魔法追踪。
+            fireLockedArrow(level, shot);
+        } else if (shot != null) {
+            // 确认期最后瞬间躲进掩体挡住箭路：同样给一声闷响反馈。
+            this.enemySound(SoundEvents.ARROW_SHOOT, 0.45F, 0.65F);
+        }
+        this.brain.setPose(this.archerLock.isAiming() ? CombatPose.ARCHER_AIM : CombatPose.IDLE);
+        publishLock();
+    }
+
+    private void fireLockedArrow(ServerLevel server, EnemyLock.Shot shot) {
+        ItemStack weapon = this.getMainHandItem();
+        if (weapon.isEmpty()) {
+            weapon = new ItemStack(Items.BOW);
+        }
+        Arrow arrow = new Arrow(server, this, new ItemStack(Items.ARROW), weapon);
+        Vec3 eye = this.getEyePosition();
+        arrow.setPos(eye.x + shot.dirX() * 0.6D, eye.y + shot.dirY() * 0.6D - 0.1D,
+                eye.z + shot.dirZ() * 0.6D);
+        // 原版 Arrow 命中公式 = ceil(速度 × baseDamage)：2.6 × (8 / 2.6) = 8。
+        arrow.setBaseDamage(ARROW_DAMAGE / ARROW_SPEED);
+        arrow.setCritArrow(false);
+        arrow.pickup = AbstractArrow.Pickup.DISALLOWED;
+        arrow.shoot(shot.dirX(), shot.dirY(), shot.dirZ(), (float) ARROW_SPEED, 0.0F);
+        server.addFreshEntity(arrow);
+        this.swing(InteractionHand.MAIN_HAND);
+        this.enemySound(SoundEvents.ARROW_SHOOT, 0.9F, 0.95F);
     }
 
     /**
@@ -460,7 +760,7 @@ public class TrialHumanoid extends Monster {
     @Override
     public int getMaxHeadYRot() {
         return switch (getKind()) {
-            case M2_HEAVY -> 8;            // 转身极慢：头只带一点，身体慢慢追
+            case M2_HEAVY -> 38;           // 允许头部略先于沉重躯干看向目标，避免整个人僵硬转盘
             case M1_DISGUISED -> 170;      // 头可以完全拧向目标，躯干继续向前走
             case M2_OPPORTUNIST -> 130;    // 绕背瞬间也能马上回头
             default -> 75;
@@ -553,6 +853,27 @@ public class TrialHumanoid extends Monster {
         this.entityData.set(DATA_FLAGS, (byte) flags);
         LivingEntity target = this.getTarget();
         this.entityData.set(DATA_TARGET_ID, target == null ? 0 : target.getId());
+    }
+
+    /** 只把 M5 的两条连接（id + 类型）同步给客户端；客户端只读这些值画光丝。 */
+    private void publishLinks() {
+        EnemyLinks.Link a = this.supportLinks.linkA();
+        EnemyLinks.Link b = this.supportLinks.linkB();
+        this.entityData.set(DATA_LINK_A_ID, a == null ? 0 : a.entityId());
+        this.entityData.set(DATA_LINK_A_TYPE, a == null ? EnemyLinks.LinkType.NONE.name() : a.type().name());
+        this.entityData.set(DATA_LINK_B_ID, b == null ? 0 : b.entityId());
+        this.entityData.set(DATA_LINK_B_TYPE, b == null ? EnemyLinks.LinkType.NONE.name() : b.type().name());
+    }
+
+    /** 把 M7 的锁定阶段 / 进度 / 目标 id / 掩体衰减态 / 固定方向同步给客户端。 */
+    private void publishLock() {
+        this.entityData.set(DATA_LOCK_STAGE, this.archerLock.stage().name());
+        this.entityData.set(DATA_LOCK_PROGRESS, this.archerLock.progress01());
+        this.entityData.set(DATA_LOCK_TARGET_ID, this.archerLock.targetId());
+        this.entityData.set(DATA_LOCK_DECAYING, this.lockDecaying);
+        this.entityData.set(DATA_LOCK_DIR_X, (float) this.archerLock.fixedDirX());
+        this.entityData.set(DATA_LOCK_DIR_Y, (float) this.archerLock.fixedDirY());
+        this.entityData.set(DATA_LOCK_DIR_Z, (float) this.archerLock.fixedDirZ());
     }
 
     // ------------------------------------------------------------ 存档

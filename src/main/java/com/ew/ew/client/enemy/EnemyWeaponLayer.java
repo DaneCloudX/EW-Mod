@@ -49,6 +49,8 @@ public final class EnemyWeaponLayer extends RenderLayer<HumanoidState, HumanoidM
         float scale = switch (kind) {
             case M2_HEAVY, M2_OPPORTUNIST -> 1.5F;   // 巨剑感
             case M4_CASTER, M4_OVERDRAFT -> 1.18F;   // 法杖略大
+            case M5_SUPPORT -> 1.28F;                // 发光圣典
+            case M7_ARCHER -> 1.12F;                 // Relc 长弓
             case M1_DISGUISED -> 1.05F;
             default -> 1.0F;
         };

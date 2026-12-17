@@ -286,5 +286,7 @@
   "entity.ew.trial_humanoid.m2_heavy": "Relc 镇压重刃",
   "entity.ew.trial_humanoid.m2_opportunist": "投机者壳 · 假重刃",
   "entity.ew.trial_humanoid.m4_caster": "阶位施法体",
-  "entity.ew.trial_humanoid.m4_overdraft": "透支施法体"
+  "entity.ew.trial_humanoid.m4_overdraft": "透支施法体",
+  "entity.ew.trial_humanoid.m5_support": "圣典辅策体",
+  "entity.ew.trial_humanoid.m7_archer": "Relc 观测长弓手"
 }

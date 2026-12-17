@@ -114,6 +114,14 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
                 setupCast(state, true);
                 return;
             }
+            case SUPPORT_CHANT -> {
+                setupSupport(state, legSwing, t);
+                return;
+            }
+            case ARCHER_AIM -> {
+                setupArcher(state, legSwing);
+                return;
+            }
             default -> {
                 // IDLE：自然站立 / 行走。
                 this.rightArm.xRot = 0.04F * Mth.sin(t * 0.09F);
@@ -342,6 +350,53 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
         // 站定蓄力，双脚略分。
         this.rightLeg.xRot = -0.05F;
         this.leftLeg.xRot = 0.05F;
+    }
+
+    // ---------------------------------------------------------------- S26.2 圣典辅策体
+
+    private void setupSupport(HumanoidState state, float legSwing, float t) {
+        // 持书 + 躯干微仰：必须复用腰部铰链，不能只改 body.xRot。
+        poseTorso(-0.10F + 0.015F * Mth.sin(t * 0.07F), 0.0F);
+        this.head.xRot = state.xRot * DEG - 0.06F;
+        this.head.yRot = state.yRot * DEG;
+
+        // 右手托起发光圣典，左手从下方护持；轻微呼吸浮动与飘浮的 0.5 格叠加。
+        this.rightArm.xRot = -1.18F + 0.04F * Mth.sin(t * 0.11F);
+        this.rightArm.yRot = 0.28F;
+        this.rightArm.zRot = -0.16F;
+        this.leftArm.xRot = -1.02F + 0.03F * Mth.sin(t * 0.13F + 1.0F);
+        this.leftArm.yRot = -0.32F;
+        this.leftArm.zRot = 0.30F;
+
+        this.rightLeg.xRot = legSwing * 0.85F;
+        this.leftLeg.xRot = -legSwing * 0.85F;
+    }
+
+    // ---------------------------------------------------------------- S26.2 观测长弓手
+
+    private void setupArcher(HumanoidState state, float legSwing) {
+        // 锁定 / 拉弓：身体静止后倾，严格复用腰部铰链 poseTorso(-0.18F, 0.0F)。
+        poseTorso(-0.18F, 0.0F);
+        this.head.xRot = state.xRot * DEG - 0.02F;
+        this.head.yRot = state.yRot * DEG;
+
+        float draw = switch (state.lockStage) {
+            case DETECT -> 0.25F;
+            case LOCKING -> smooth(state.lockProgress);
+            case CONFIRMED -> 1.0F;
+            default -> 0.0F;
+        };
+
+        // 右臂（持弓）前伸；左臂把弓弦从 0.25 拉到满弓位置。
+        this.rightArm.xRot = -1.42F - 0.08F * draw;
+        this.rightArm.yRot = 0.10F;
+        this.rightArm.zRot = -0.06F;
+        this.leftArm.xRot = Mth.lerp(draw, -1.22F, -1.50F);
+        this.leftArm.yRot = Mth.lerp(draw, -0.25F, -0.52F);
+        this.leftArm.zRot = Mth.lerp(draw, 0.10F, 0.30F);
+
+        this.rightLeg.xRot = legSwing * 0.70F - 0.04F;
+        this.leftLeg.xRot = -legSwing * 0.70F + 0.04F;
     }
 
     // ---------------------------------------------------------------- 数学

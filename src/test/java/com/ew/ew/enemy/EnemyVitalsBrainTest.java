@@ -140,19 +140,20 @@ class EnemyVitalsBrainTest {
     void overdraftBurnsFromInitialManaUntilCollapse() {
         EnemyProfile.Entry prof = EnemyProfile.of(EnemyKind.M4_OVERDRAFT);
         EnemyVitals v = EnemyVitals.forProfile(prof);
-        assertEquals(35.0D, v.mana(), 1.0E-9D);
+        assertEquals(30.0D, v.mana(), 1.0E-9D);
         assertEquals(100.0D, v.sanity(), 1.0E-9D);
 
         int casts = 0;
         boolean due = false;
         while (!due && casts < 100) {
-            CastQuote quote = v.cast(prof.castManaCost(), 1, true);
+            double effectiveCost = v.collapseManaCost(prof.castManaCost());
+            CastQuote quote = v.cast(effectiveCost, 1, true);
             assertTrue(quote.allowed(), "cast #" + casts + " should be payable");
             due = quote.mutationDue();
             casts++;
         }
         assertTrue(due, "overdraft caster must eventually hit exactly 0 sanity");
-        assertEquals(9, casts, "35/100 start, 115 cost → 1 partial (8.0) + 8 full overdrafts (11.5) = 100");
+        assertEquals(15, casts, "30/100 start, 70 cost → 1 partial (4.0) + 13 full (7.0) + 1 collapse (5.0) = 100");
         assertTrue(v.isMutated());
         assertEquals(0.0D, v.sanity(), 1.0E-9D);
         assertEquals(0.0D, v.mana(), 1.0E-9D);
@@ -161,6 +162,31 @@ class EnemyVitalsBrainTest {
         assertEquals(19.2F, v.applyMutation(18.0F, 30.0F, 32.0F).health(), 0.001F);
         // 透支施法体应比纯施法体伤害更高，体现以理智换爆发的实战差距。
         assertTrue(prof.spellDamage() > EnemyProfile.of(EnemyKind.M4_CASTER).spellDamage());
+    }
+
+    @Test
+    void supportManaDramaticallyDelaysOverdraftAndNeverStallsAtLowSanity() {
+        EnemyProfile.Entry prof = EnemyProfile.of(EnemyKind.M4_OVERDRAFT);
+        EnemyVitals supported = EnemyVitals.forProfile(prof);
+        // M5 在 40 tick 施法周期内每 tick 供能 1.5 MP → 共 +60 MP，让每发缺口从 70 压到 10（仅扣 1.0% 理智）。
+        supported.cast(prof.castManaCost(), 1, true); // 首发缺口 40 → 理智 96
+        supported.addMana(EnemyLinks.MANA_PER_TICK * 40.0D);
+        CastQuote slowed = supported.cast(prof.castManaCost(), 1, true);
+        assertTrue(slowed.allowed());
+        assertEquals(1.0D, slowed.sanityCost(), 1.0E-9D, "M5 存活时每发透支理智代价应下降 7 倍");
+
+        // 模拟 M5 中途被打掉，透支体剩下无法整除常规价格的残余理智（例如 4.3）与 0 蓝：
+        // 常规 quote 仍拒绝部分扣除，但 collapseManaCost 必须让最终绝境施法按统一公式烧到 0 并触发异化，绝不卡死。
+        EnemyVitals residual = new EnemyVitals(100.0D, 100.0D, 1, 0.0D);
+        residual.restore(0.0D, 4.3D, false);
+        assertEquals(CastOutcome.INSUFFICIENT_SANITY, residual.quote(prof.castManaCost(), 1, true).outcome());
+        double collapseCost = residual.collapseManaCost(prof.castManaCost());
+        assertEquals(43.0D, collapseCost, 1.0E-9D);
+        CastQuote finalCast = residual.cast(collapseCost, 1, true);
+        assertTrue(finalCast.allowed(), "绝境最终发必须允许施放");
+        assertTrue(finalCast.mutationDue(), "绝境最终发必须恰好将理智烧到 0 并触发原地异化");
+        assertEquals(0.0D, residual.sanity(), 1.0E-9D);
+        assertTrue(residual.isMutated());
     }
 
     @Test
@@ -274,10 +300,10 @@ class EnemyVitalsBrainTest {
     }
 
     @Test
-    void sixKindsAndTenPosesAreAllPresentWithProfiles() {
+    void allKindsAndPosesArePresentWithProfiles() {
         List<String> ids = EnemyProfile.playableIds();
         assertEquals(List.of("m1_feral", "m1_disguised", "m2_heavy", "m2_opportunist",
-                "m4_caster", "m4_overdraft"), ids);
+                "m4_caster", "m4_overdraft", "m5_support", "m7_archer"), ids);
         for (String id : ids) {
             EnemyKind kind = EnemyKind.byId(id);
             assertNotNull(EnemyProfile.of(kind), "profile for " + id);

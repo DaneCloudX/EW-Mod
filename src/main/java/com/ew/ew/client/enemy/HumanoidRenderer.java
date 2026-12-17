@@ -37,6 +37,8 @@ public final class HumanoidRenderer
     private static final Identifier DISGUISED = texture("trial_disguised");
     private static final Identifier RELC = texture("trial_relc");
     private static final Identifier CASTER = texture("trial_caster");
+    private static final Identifier SUPPORT = texture("trial_support");
+    private static final Identifier ARCHER = texture("trial_archer");
 
     public HumanoidRenderer(EntityRendererProvider.Context context) {
         super(context, new HumanoidModel(context.bakeLayer(HumanoidModel.LAYER_LOCATION)), 0.52F);
@@ -73,6 +75,9 @@ public final class HumanoidRenderer
                 state.sanityRatio * (float) profile.sanityMax(), (float) profile.sanityMax());
         state.flags = entity.getFlags();
         state.targetEntityId = entity.getTargetEntityId();
+        state.lockStage = entity.getLockStage();
+        state.lockProgress = entity.getLockProgress();
+        state.lockTargetId = entity.getLockTargetId();
         state.overdraft = kind == EnemyKind.M4_OVERDRAFT;
         state.enraged = (state.flags & TrialHumanoid.FLAG_ENRAGED) != 0;
         state.mutated = (state.flags & TrialHumanoid.FLAG_MUTATED) != 0;
@@ -91,8 +96,21 @@ public final class HumanoidRenderer
             case M1_DISGUISED -> DISGUISED;
             case M2_HEAVY, M2_OPPORTUNIST -> RELC;
             case M4_CASTER, M4_OVERDRAFT -> CASTER;
+            case M5_SUPPORT -> SUPPORT;
+            case M7_ARCHER -> ARCHER;
             default -> RELC;
         };
+    }
+
+    /**
+     * S26.2 M5 圣典辅策体的「浮空」只发生在客户端渲染层：约 0.5 格 + 轻度上下脉冲。
+     * 碰撞箱 / 受击判定仍用接地坐标，近战玩家在平地可以直接砍中。
+     */
+    public static float hoverOffset(HumanoidState state) {
+        if (state.kind != EnemyKind.M5_SUPPORT) {
+            return 0.0F;
+        }
+        return 0.5F + 0.06F * Mth.sin(state.ageInTicks * 0.12F);
     }
 
     // ------------------------------------------------------------ 头顶理智条
@@ -100,7 +118,13 @@ public final class HumanoidRenderer
     @Override
     public void submit(HumanoidState state, PoseStack poseStack, SubmitNodeCollector collector,
                        CameraRenderState camera) {
+        float hover = hoverOffset(state);
+        poseStack.pushPose();
+        if (hover != 0.0F) {
+            poseStack.translate(0.0D, hover, 0.0D);
+        }
         super.submit(state, poseStack, collector, camera);
+        poseStack.popPose();
         if (!shouldDrawSanityBar(state)) {
             return;
         }
@@ -110,7 +134,7 @@ public final class HumanoidRenderer
 
         poseStack.pushPose();
         // 放在头顶 +0.26（名牌在 +0.50 以上），彻底错开不和头顶文字重叠。
-        poseStack.translate(0.0D, state.boundingBoxHeight + 0.26D, 0.0D);
+        poseStack.translate(0.0D, state.boundingBoxHeight + 0.26D + hover, 0.0D);
         poseStack.mulPose(camera.orientation);
         poseStack.scale(0.016F, -0.016F, 0.016F);
         collector.submitCustomGeometry(poseStack, RenderTypes.debugQuads(),
@@ -143,21 +167,28 @@ public final class HumanoidRenderer
         final float innerR = right - 1.0F;
         final float innerT = top + 1.0F;
         final float innerB = bottom - 1.0F;
+        final int frame = 0xE8060B14;
 
-        // 严格分层 Z 偏移（+Z 朝向镜头），彻底消除四层同在 z=0 时的 Z-fighting 撕裂闪烁！
-        // 层 0：外框底板
-        rect(vc, pose, left, top, right, bottom, 0.00F, 0xE8060B14);
-        // 层 1：槽内暗底（只画未填满右半段，和已填满左半段完全不重叠）
+        // 100% 互不重叠的平面拼接几何：
+        // DEBUG_QUADS 会按四边形质心到相机距离做半透明排序；若把填充画在整块底板前方，
+        // 实体位于屏幕左侧时左半段质心离相机更远，排序会把底板压在填充上面导致消失！
+        // 拆成四条 1px 边框 + 左填充 + 右空槽 + 上下外凸 70% 刻度，零重叠面、任意视角永不遮挡。
+        rect(vc, pose, left, top, right, innerT, 0.0F, frame);          // 上边框
+        rect(vc, pose, left, innerB, right, bottom, 0.0F, frame);       // 下边框
+        rect(vc, pose, left, innerT, innerL, innerB, 0.0F, frame);      // 左边框
+        rect(vc, pose, innerR, innerT, right, innerB, 0.0F, frame);     // 右边框
+
         float fillX = Mth.lerp(ratio, innerL, innerR);
         if (fillX > innerL + 0.1F) {
-            rect(vc, pose, innerL, innerT, fillX, innerB, 0.08F, stageColor(stage));
+            rect(vc, pose, innerL, innerT, fillX, innerB, 0.0F, stageColor(stage));
         }
         if (fillX < innerR - 0.1F) {
-            rect(vc, pose, fillX, innerT, innerR, innerB, 0.08F, 0xCC162030);
+            rect(vc, pose, fillX, innerT, innerR, innerB, 0.0F, 0xCC162030);
         }
-        // 层 2：70% 阈值刻线（独立最前景层，一眼看清离异化多近）
+        // 70% 阈值刻线：画在边框上下外沿（不叠在条内），永不产生半透明排序打架。
         float notch = Mth.lerp((float) EnemyVitals.STABLE_RATIO, innerL, innerR);
-        rect(vc, pose, notch - 0.45F, top - 0.4F, notch + 0.45F, bottom + 0.4F, 0.16F, 0xE6FFFFFF);
+        rect(vc, pose, notch - 0.55F, top - 1.4F, notch + 0.55F, top, 0.0F, 0xE6FFFFFF);
+        rect(vc, pose, notch - 0.55F, bottom, notch + 0.55F, bottom + 1.4F, 0.0F, 0xE6FFFFFF);
     }
 
     private static int stageColor(SanityStage stage) {
@@ -169,7 +200,7 @@ public final class HumanoidRenderer
         };
     }
 
-    /** 双面四边形（避免 -Y 缩放翻面导致某侧背面剔除消失）。 */
+    /** 单面 4 顶点四边形（RenderTypes.debugQuads 已关闭背面剔除，无需重复提交反面避免自重叠）。 */
     private static void rect(VertexConsumer vc, PoseStack.Pose pose,
                              float x0, float y0, float x1, float y1, float z, int argb) {
         int a = (argb >>> 24) & 0xFF;
@@ -180,10 +211,5 @@ public final class HumanoidRenderer
         vc.addVertex(pose, x0, y1, z).setColor(r, g, b, a);
         vc.addVertex(pose, x1, y1, z).setColor(r, g, b, a);
         vc.addVertex(pose, x1, y0, z).setColor(r, g, b, a);
-
-        vc.addVertex(pose, x1, y0, z).setColor(r, g, b, a);
-        vc.addVertex(pose, x1, y1, z).setColor(r, g, b, a);
-        vc.addVertex(pose, x0, y1, z).setColor(r, g, b, a);
-        vc.addVertex(pose, x0, y0, z).setColor(r, g, b, a);
     }
 }

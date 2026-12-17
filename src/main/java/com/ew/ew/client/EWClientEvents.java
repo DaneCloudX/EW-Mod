@@ -1,6 +1,7 @@
 package com.ew.ew.client;
 
 import com.ew.ew.EWMod;
+import com.ew.ew.client.enemy.EnemyHudLayer;
 import com.ew.ew.client.overview.ClientOverviewStore;
 import com.ew.ew.client.overview.OverviewInput;
 import com.ew.ew.client.overview.OverviewSettings;
@@ -59,6 +60,7 @@ public final class EWClientEvents {
     @SubscribeEvent
     public static void onRegisterGuiLayers(RegisterGuiLayersEvent event) {
         event.registerAboveAll(StatsHudLayer.ID, StatsHudLayer.INSTANCE);
+        event.registerAboveAll(EnemyHudLayer.ID, EnemyHudLayer.INSTANCE);
         event.registerAboveAll(CastHudLayer.ID, CastHudLayer.INSTANCE);
         event.registerAboveAll(CastWheelLayer.ID, CastWheelLayer.INSTANCE);
         event.registerAboveAll(TeamTabLayer.ID, TeamTabLayer.INSTANCE);
@@ -147,6 +149,7 @@ public final class EWClientEvents {
         ClientRunes.clear();
         ClientSpells.clear();
         ClientOverviewStore.clear();
+        EnemyHudLayer.clear();
         overviewAwaitingRelease = false;
     }
 
@@ -155,6 +158,7 @@ public final class EWClientEvents {
         CastController.clearSession();
         ClientRunes.clear();
         ClientOverviewStore.clear();
+        EnemyHudLayer.clear();
         overviewAwaitingRelease = false;
     }
 

@@ -2,6 +2,7 @@ package com.ew.ew.client.enemy;
 
 import com.ew.ew.enemy.EnemyProfile.CombatPose;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.enemy.EnemyLock;
 import com.ew.ew.enemy.EnemyVitals;
 
 import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
@@ -31,6 +32,11 @@ public class HumanoidState extends HumanoidRenderState {
 
     public int flags;
     public int targetEntityId;
+
+    /** S26.2 M7 观测长弓手：同步过来的锁定阶段 / 进度 / 目标 id（只读几何表现用）。 */
+    public EnemyLock.Stage lockStage = EnemyLock.Stage.IDLE;
+    public float lockProgress;
+    public int lockTargetId;
 
     /** 这只怪是不是「透支施法体」（理智条常驻，哪怕 100%）。 */
     public boolean overdraft;

@@ -116,8 +116,10 @@ public final class EnemyGoals {
                 case M2_OPPORTUNIST -> tickOpportunist(target);
                 case M4_CASTER -> tickCaster(target, false);
                 case M4_OVERDRAFT -> tickCaster(target, true);
+                case M5_SUPPORT -> tickSupport(target);
+                case M7_ARCHER -> tickArcher(target);
                 default -> {
-                    // 预留位本轮不可刷出。
+                    // 无动作的种类会落到这里（目前八种都已覆盖）。
                 }
             }
         }
@@ -187,17 +189,25 @@ public final class EnemyGoals {
             return Math.abs(Mth.wrapDegrees(targetYaw - mob.yBodyRot));
         }
 
-        /** 以可控角速度（度/tick）将躯干与朝向转向目标，避免站立时 LookControl 只动头不动身子。 */
-        private static void rotateBodyTowards(TrialHumanoid mob, LivingEntity target, float maxStepDeg) {
+        /**
+         * 以可控角速度（度/tick）平滑转向目标：头部略先于躯干转向（保持在躯干 ±35° 内），
+         * 避免把头和身体焊死成一个僵硬圆柱体，同时保留重装单位的沉重惯性。
+         */
+        private static void rotateBodyTowards(TrialHumanoid mob, LivingEntity target, float maxBodyStepDeg) {
             double dx = target.getX() - mob.getX();
             double dz = target.getZ() - mob.getZ();
             float desired = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0D);
-            float diff = Mth.wrapDegrees(desired - mob.yBodyRot);
-            float step = Mth.clamp(diff, -maxStepDeg, maxStepDeg);
-            float next = mob.yBodyRot + step;
-            mob.setYBodyRot(next);
-            mob.setYRot(next);
-            mob.setYHeadRot(next);
+            float bodyDiff = Mth.wrapDegrees(desired - mob.yBodyRot);
+            float bodyStep = Mth.clamp(bodyDiff, -maxBodyStepDeg, maxBodyStepDeg);
+            float nextBody = mob.yBodyRot + bodyStep;
+            mob.setYBodyRot(nextBody);
+            mob.setYRot(nextBody);
+
+            float headMaxStep = Math.max(maxBodyStepDeg * 1.85F, 6.0F);
+            float headDiff = Mth.wrapDegrees(desired - mob.yHeadRot);
+            float nextHead = mob.yHeadRot + Mth.clamp(headDiff, -headMaxStep, headMaxStep);
+            float headOffset = Mth.clamp(Mth.wrapDegrees(nextHead - nextBody), -35.0F, 35.0F);
+            mob.setYHeadRot(nextBody + headOffset);
         }
 
         private static void faceInstantly(TrialHumanoid mob, LivingEntity target) {
@@ -393,8 +403,10 @@ public final class EnemyGoals {
                 case HEAVY_WINDUP -> {
                     this.mob.getNavigation().stop();
                     this.mob.setHyperArmor(true);
-                    // 重刃蓄力期间躯干只能极慢微调（2.0°/tick，20 tick 最多 40°），绕背依然能完美躲开。
-                    rotateBodyTowards(this.mob, target, 2.0F);
+                    // 前 60% 蓄力允许沉重微调（1.8°/tick），后 40% 彻底锁死劈砍方向，绕背手感顺滑清晰。
+                    if (brain.poseTicks() < (p.windupTicks() * 3) / 5) {
+                        rotateBodyTowards(this.mob, target, 1.8F);
+                    }
                     if (brain.windupFinished(p.windupTicks())) {
                         brain.setPose(CombatPose.HEAVY_SLAM);
                         this.mob.setHyperArmor(false);
@@ -422,24 +434,24 @@ public final class EnemyGoals {
                     // HEAVY_DRAG（以及任何意外状态都回落到这里）
                     this.mob.setHyperArmor(false);
                     brain.setPose(CombatPose.HEAVY_DRAG);
-                    this.mob.getLookControl().setLookAt(target, 12.0F, 30.0F);
                     double off = angleOff(this.mob, target);
                     if (d <= p.triggerRange()) {
-                        if (off > 35.0D) {
-                            // 目标在侧面或背后：先沉重转身对准目标（7°/tick），绝不背对玩家瞎劈空气！
+                        // 阻尼式平滑转身：偏差越大转得稍快，接近正对时自然减速停稳，取消进入蓄力瞬间的生硬跳变。
+                        float turnSpeed = (float) Mth.clamp(off * 0.14D, 2.5D, 7.5D);
+                        if (off > 28.0D) {
                             this.mob.getNavigation().stop();
-                            rotateBodyTowards(this.mob, target, 7.0F);
+                            rotateBodyTowards(this.mob, target, turnSpeed);
                         } else if (brain.attackCooldown() == 0) {
-                            // 对准后再举剑蓄力，确保扇形预警和重劈正对目标。
-                            rotateBodyTowards(this.mob, target, 12.0F);
+                            rotateBodyTowards(this.mob, target, Math.min(turnSpeed, 4.0F));
                             brain.setPose(CombatPose.HEAVY_WINDUP);
                             this.mob.getNavigation().stop();
                             this.mob.enemySound(SoundEvents.RAVAGER_ATTACK, 0.8F, 0.65F);
                         } else {
                             this.mob.getNavigation().stop();
-                            rotateBodyTowards(this.mob, target, 6.0F);
+                            rotateBodyTowards(this.mob, target, Math.min(turnSpeed, 4.5F));
                         }
                     } else {
+                        this.mob.getLookControl().setLookAt(target, 18.0F, 30.0F);
                         chase(target, 1.0D, 4);
                     }
                 }
@@ -559,9 +571,12 @@ public final class EnemyGoals {
                     return;
                 }
                 this.mob.setHyperArmor(false);
-                // 结算资格 / 扣资源在 EnemyVitals 里；只有它说 READY 才发弹。
+                // 结算资格 / 扣资源在 EnemyVitals 里；透支体残余理智不足整发时，按统一公式以最终绝境发烧干并异化。
+                double effectiveCost = overdraftKind
+                        ? this.mob.vitals().collapseManaCost(p.castManaCost())
+                        : p.castManaCost();
                 EnemyVitals.CastQuote quote = this.mob.vitals().cast(
-                        p.castManaCost(), p.tierCap(), overdraftKind);
+                        effectiveCost, p.tierCap(), overdraftKind);
                 if (quote.allowed()) {
                     this.mob.castBoltAt(target);
                     brain.setAttackCooldown(p.cooldownTicks());
@@ -597,8 +612,11 @@ public final class EnemyGoals {
                 this.kiteTicks = 0;
             }
             if (brain.attackCooldown() == 0 && d <= p.castRange()) {
+                double previewCost = overdraftKind
+                        ? this.mob.vitals().collapseManaCost(p.castManaCost())
+                        : p.castManaCost();
                 EnemyVitals.CastQuote preview = this.mob.vitals().quote(
-                        p.castManaCost(), p.tierCap(), overdraftKind);
+                        previewCost, p.tierCap(), overdraftKind);
                 if (preview.allowed()) {
                     this.kiteTicks = 0;
                     this.mob.getNavigation().stop();
@@ -618,6 +636,82 @@ public final class EnemyGoals {
         private void stutterSound() {
             float pitch = 0.5F + this.mob.getRandom().nextFloat() * 0.7F;
             this.mob.enemySound(SoundEvents.NOTE_BLOCK_BIT.value(), 0.5F, pitch);
+        }
+
+        // -------------------------------------------------------- 6. M5 圣典辅策体
+
+        /**
+         * 辅策体自己不出手：它只负责走位（保持在 7~11 格，太近就后退）和朝目标看。
+         * 真正的双光丝连接 / 减伤 / 回蓝 / 受击打断都在 {@link TrialHumanoid} 与纯逻辑
+         * {@link EnemyLinks.Board} 里按 tick 结算。
+         */
+        private void tickSupport(LivingEntity target) {
+            this.mob.setHyperArmor(false);
+            this.mob.brain().setPose(CombatPose.SUPPORT_CHANT);
+            this.mob.getLookControl().setLookAt(target, 20.0F, 20.0F);
+            if (this.repathIn > 0) {
+                this.repathIn--;
+                return;
+            }
+            this.repathIn = 6;
+            double d = dist(target);
+            if (d < 7.0D) {
+                Vec3 away = this.mob.position().subtract(target.position());
+                if (away.lengthSqr() < 1.0E-4D) {
+                    away = new Vec3(1.0D, 0.0D, 0.0D);
+                }
+                away = away.normalize().scale(6.0D);
+                this.mob.getNavigation().moveTo(this.mob.getX() + away.x, this.mob.getY(),
+                        this.mob.getZ() + away.z, 1.0D);
+            } else if (d > 11.0D) {
+                this.mob.getNavigation().moveTo(target, 1.0D);
+            } else {
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        // -------------------------------------------------------- 7. M7 Relc 观测长弓手
+
+        /**
+         * 弓手只做走位 / 转身：锁定状态机（发现 / 锁定 / 确认 / 恢复）与射击由
+         * {@link TrialHumanoid#customServerAiStep} 里的服务端 {@link EnemyLock} 推进。
+         * 玩家逼近 &lt; 6.5 格时优先拉远（锁定进度在 DETECT / LOCKING 期间冻结，不 0 帧瞬发）。
+         */
+        private void tickArcher(LivingEntity target) {
+            this.mob.setHyperArmor(false);
+            rotateBodyTowards(this.mob, target, 16.0F);
+            this.mob.getLookControl().setLookAt(target, 30.0F, 30.0F);
+            if (this.repathIn > 0) {
+                this.repathIn--;
+                return;
+            }
+            this.repathIn = 4;
+            double d = dist(target);
+            double retreat = EnemyLock.DEFAULT_CONFIG.retreatDistance();
+            if (d < retreat) {
+                Vec3 away = this.mob.position().subtract(target.position());
+                if (away.lengthSqr() < 1.0E-4D) {
+                    away = new Vec3(1.0D, 0.0D, 0.0D);
+                }
+                away = away.normalize().scale(6.5D);
+                this.mob.getNavigation().moveTo(this.mob.getX() + away.x, this.mob.getY(),
+                        this.mob.getZ() + away.z, 1.45D);
+            } else if (d > 19.0D) {
+                this.mob.getNavigation().moveTo(target, 1.05D);
+            } else if (this.mob.archerLock().stage() == EnemyLock.Stage.RECOVER) {
+                // 射后恢复期轻度侧向换位，避免像木桩一样原地罚站。
+                Vec3 toTarget = target.position().subtract(this.mob.position());
+                double len = Math.hypot(toTarget.x, toTarget.z);
+                if (len > 1.0E-3D) {
+                    double dir = ((this.mob.tickCount / 28) & 1) == 0 ? 1.0D : -1.0D;
+                    double sx = (-toTarget.z / len) * 3.2D * dir;
+                    double sz = (toTarget.x / len) * 3.2D * dir;
+                    this.mob.getNavigation().moveTo(this.mob.getX() + sx, this.mob.getY(),
+                            this.mob.getZ() + sz, 0.90D);
+                }
+            } else {
+                this.mob.getNavigation().stop();
+            }
         }
     }
 }

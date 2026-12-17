@@ -209,6 +209,29 @@ public final class EnemyVitals {
     }
 
     /**
+     * 给透支施法体（{@code M4_OVERDRAFT}）用的最终绝境施法报价换算：
+     * 当常规施法价格对应的理智代价超过剩余理智（比如 M5 补蓝导致尾数无法整除）时，
+     * 返回「把剩余精神力 + 剩余全部理智按统一公式折算出的精确魔力价格」，让最后一次施法
+     * 仍严格遵守统一公式、恰好将理智烧到 {@code 0.0} 并触发原地异化，绝不卡死在残余理智上。
+     */
+    public double collapseManaCost(double nominalCost) {
+        double price = Math.max(0.0D, nominalCost);
+        if (collapsed || manaMax <= 0.0D || sanityMax <= 0.0D || sanity <= EPS) {
+            return price;
+        }
+        if (mana + EPS >= price) {
+            return price;
+        }
+        double gap = price - mana;
+        double cost = overdraftSanityCost(gap, manaMax, sanityMax);
+        if (cost <= sanity + EPS) {
+            return price;
+        }
+        double payableGap = (sanity / (sanityMax / 10.0D)) * manaMax;
+        return Math.min(price, mana + Math.max(0.0D, payableGap));
+    }
+
+    /**
      * 结算一次施法。成功则立刻扣资源；若恰好把理智烧到 0，{@link CastQuote#mutationDue()}
      * 为 true 且 {@link #isMutated()} 变为 true——调用方在**放完本次法术之后**再调
      * {@link #applyMutation}。

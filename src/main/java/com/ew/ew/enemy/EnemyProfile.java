@@ -13,9 +13,9 @@ import java.util.Map;
 public final class EnemyProfile {
 
     /**
-     * 第 1 批六只怪 + 两个后续版本预留位。
+     * S26.2 的八只试手小怪（M5 圣典辅策体 / M7 Relc 观测长弓手在本轮实装）。
      *
-     * <p>本轮只有 {@link #implemented()} 为 {@code true} 的六种能通过调试命令刷出。
+     * <p>只有 {@link #implemented()} 为 {@code true} 的种类能通过调试命令刷出。
      */
     public enum EnemyKind {
         M1_FERAL("m1_feral", true),
@@ -24,10 +24,10 @@ public final class EnemyProfile {
         M2_OPPORTUNIST("m2_opportunist", true),
         M4_CASTER("m4_caster", true),
         M4_OVERDRAFT("m4_overdraft", true),
-        /** 预留：支援型（后续版本）。 */
-        M5_SUPPORT("m5_support", false),
-        /** 预留：弓手型（后续版本）。 */
-        M7_ARCHER("m7_archer", false);
+        /** 圣典辅策体：双光丝（金白护盾 / 青蓝回蓝）。 */
+        M5_SUPPORT("m5_support", true),
+        /** Relc 观测长弓手：纯精神力 0 的物理长弓。 */
+        M7_ARCHER("m7_archer", true);
 
         private final String id;
         private final boolean implemented;
@@ -84,7 +84,11 @@ public final class EnemyProfile {
         OPPORTUNIST_READY,
         OPPORTUNIST_SWEEP,
         CAST_NORMAL,
-        CAST_OVERDRAFT;
+        CAST_OVERDRAFT,
+        /** 圣典辅策体：左手托书、右手引光丝，躯干微仰。 */
+        SUPPORT_CHANT,
+        /** 观测长弓手：身体后倾、双臂拉弓。 */
+        ARCHER_AIM;
 
         public static CombatPose byName(String raw) {
             if (raw != null) {
@@ -163,15 +167,19 @@ public final class EnemyProfile {
         put(new Entry(EnemyKind.M4_CASTER, 32.0D, 0.22D, 0.0D, 3.0D, 100.0D, 100.0D, 100.0D, 1,
                 20, 28, 0.0D, 0.0D, 25.0D, 16.0D, 0.5D));
         // M4_OVERDRAFT：高压疯魔型，伤害更高 (4.5) + 命中扣 2% 理智 + 半霸体前摇。
-        // 35/100 起手、单次耗蓝 115：首发缺口 80 → 8.0% 理智；之后 8 发缺口 115 → 8×11.5% = 92.0%，
-        // 第 9 发（约 13.5 秒）恰好烧到 0.0% 原地异化！
-        put(new Entry(EnemyKind.M4_OVERDRAFT, 32.0D, 0.22D, 0.0D, 4.5D, 100.0D, 35.0D, 100.0D, 1,
-                18, 12, 0.0D, 0.0D, 115.0D, 16.0D, 0.0D));
-        // 预留位：数据先备好，本轮不可刷出。
+        // 30/100 起手、单次耗蓝 70、2.0 秒节奏（20 前摇 + 20 冷却）：
+        // - 无 M5 时：首发缺口 40 → -4.0% 理智；之后每发缺口 70 → -7.0% 理智，第 15 发（约 30 秒）烧干原地异化；
+        // - 有 M5 供能时（30 MP/s = 每轮补 60 MP）：缺口压到 10 → 每发仅 -1.0% 理智（延缓约 7 倍），
+        //   打掉 M5 后异化速度立刻暴涨 7 倍！
+        put(new Entry(EnemyKind.M4_OVERDRAFT, 32.0D, 0.22D, 0.0D, 4.5D, 100.0D, 30.0D, 100.0D, 1,
+                20, 20, 0.0D, 0.0D, 70.0D, 16.0D, 0.0D));
+        // M5_SUPPORT：圣典辅策体。主手发光圣典，血量 40、移速 0.22；近战打断会断线并 40 tick 恢复。
         put(new Entry(EnemyKind.M5_SUPPORT, 40.0D, 0.22D, 3.0D, 2.0D, 100.0D, 100.0D, 100.0D, 1,
                 20, 40, 2.2D, 0.0D, 30.0D, 14.0D, 0.3D));
-        put(new Entry(EnemyKind.M7_ARCHER, 28.0D, 0.26D, 3.0D, 3.0D, 80.0D, 80.0D, 100.0D, 1,
-                15, 25, 2.0D, 0.0D, 8.0D, 20.0D, 0.4D));
+        // M7_ARCHER：Relc 观测长弓手。世界观硬约束：人造人 0 精神力，manaMax/Start/Regen 全为 0，
+        // 不可施法、不可透支、不可被回蓝光丝影响。物理长弓伤害 10.0、射程 22 格。
+        put(new Entry(EnemyKind.M7_ARCHER, 28.0D, 0.27D, 10.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                15, 24, 2.0D, 0.0D, 0.0D, 22.0D, 0.0D));
     }
 
     private static void put(Entry entry) {
