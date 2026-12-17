@@ -1,0 +1,709 @@
+package com.ew.ew.trial.room;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+
+import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+
+/**
+ * S26.3 房间装置唯一状态机：观测装置 / 过载供能阵列 / M12 拟态终端。
+ *
+ * <p><b>100% 纯 Java</b>：整个类没有任何 Minecraft 依赖，JUnit 可以直接 new 出来推 tick。
+ * 服务端权威：所有状态变化都发生在这里，{@link RoomRuntime} 只负责把本类返回的
+ * {@link Events} 翻译成真实世界效果（加敌方 MP、给玩家回蓝、刷怪……），客户端永远只读
+ * {@link DeviceView} 快照。
+ *
+ * <h2>状态与不变量</h2>
+ * <ul>
+ *   <li>R1 观测装置：{@code ACTIVE → CHANNELING → DISABLED}，打断只能退回 {@code ACTIVE}。</li>
+ *   <li>R2 供能阵列：{@code POWER_HOLD ⇄ POWER_CUT ⇄ POWER_TRANSFER}；
+ *       {@code POWER_DESTROYED} 为永久终态，进入后不能任何方式回退。</li>
+ *   <li>M12 终端：真终端 {@code TERMINAL_IDLE → TERMINAL_USED}；
+ *       拟态 {@code TERMINAL_IDLE → TERMINAL_TRIGGERED}（正面）或
+ *       {@code TERMINAL_IDLE → TERMINAL_ARMED → TERMINAL_TRIGGERED}（背面布设 / 敌怪靠近）。</li>
+ * </ul>
+ *
+ * <h2>M12 真伪不外泄</h2>
+ * 拟态与否只有内部 {@code mimic} 字段。对外 {@link DeviceView} 只在
+ * {@code visualFlags} 里给拟态打 {@link #FLAG_ANOMALY_CUE}——这是一个**公开的视觉破绽位**，
+ * 用于渲染层的逆向扫描 / 低理智残影，不携带任何「内部奖励」信息。网络包、JUINT 断言、
+ * 客户端缓存都看不到 {@code mimic}。
+ */
+public final class RoomDevices {
+
+    // ------------------------------------------------------------ 冻结契约
+
+    public enum DeviceType {
+        R1_OBSERVATION,
+        R2_POWER_ARRAY,
+        M12_TERMINAL
+    }
+
+    public enum DeviceState {
+        ACTIVE,
+        CHANNELING,
+        DISABLED,
+        POWER_HOLD,
+        POWER_CUT,
+        POWER_TRANSFER,
+        POWER_DESTROYED,
+        TERMINAL_IDLE,
+        TERMINAL_ARMED,
+        TERMINAL_TRIGGERED,
+        TERMINAL_USED
+    }
+
+    public enum Action {
+        INTERACT,
+        SET_HOLD,
+        SET_CUT,
+        SET_TRANSFER,
+        SET_DESTROY,
+        ARM_BACK;
+
+        public static Action byOrdinal(int ordinal) {
+            Action[] values = values();
+            if (ordinal < 0 || ordinal >= values.length) {
+                return null;
+            }
+            return values[ordinal];
+        }
+    }
+
+    /**
+     * 对外只读视图（网络同步、客户端渲染与 HUD 直接消费）。
+     *
+     * @param facingOrdinal 0=NORTH, 1=EAST, 2=SOUTH, 3=WEST
+     * @param visualFlags   bit0 = {@link #FLAG_ANOMALY_CUE}，bit1 = {@link #FLAG_DESTROY_CONFIRM}
+     * @param energyRatio   R2 转移储能剩余比例 0..1
+     */
+    public record DeviceView(
+            int id,
+            DeviceType type,
+            int x, int y, int z,
+            int facingOrdinal,
+            DeviceState state,
+            long stateStartTick,
+            int interactionTicks,
+            int durationTicks,
+            int targetEntityId,
+            int visualFlags,
+            float energyRatio
+    ) {
+        public boolean hasFlag(int flag) {
+            return (visualFlags & flag) != 0;
+        }
+    }
+
+    // ------------------------------------------------------------ 数值常量
+
+    /** 公开视觉破绽位：拟态终端可见的「逆向扫描 / 低理智残影」提示。 */
+    public static final int FLAG_ANOMALY_CUE = 1;
+    /** R2 破坏二次确认中。 */
+    public static final int FLAG_DESTROY_CONFIRM = 2;
+
+    /** R1 观测读条时长（tick）。 */
+    public static final int CHANNEL_TICKS = 20;
+    /** 开始读条的最大距离（格）。 */
+    public static final double CHANNEL_START_RANGE = 3.8D;
+    /** 读条维持的最大距离；超过立即打断。 */
+    public static final double CHANNEL_KEEP_RANGE = 4.0D;
+
+    /** R2 有限转移储能上限。 */
+    public static final double RESERVE_MAX = 120.0D;
+    /** R2 HOLD 每 tick 给每只施法体补充的 MP；也是 TRANSFER 每 tick 的转移量。 */
+    public static final double ENEMY_MANA_PER_TICK = 1.5D;
+    /** 两次 SET_DESTROY 允许的最大间隔（tick）。 */
+    public static final int DESTROY_CONFIRM_TICKS = 60;
+
+    /** 站在终端背面：{@code dot(playerDir, facingDir) < -0.25}。 */
+    public static final double BACK_DOT = -0.25D;
+    /** 已布设的拟态终端被敌怪靠近的触发半径（格）。 */
+    public static final double TRAP_RANGE = 3.2D;
+
+    /** 真终端一次性战术补给：+25 MP、+4 HP。 */
+    public static final double SUPPLY_MANA = 25.0D;
+    public static final float SUPPLY_HEALTH = 4.0F;
+
+    private static final double EPS = 1.0E-9D;
+
+    // ------------------------------------------------------------ 对外事件
+
+    /** 拟态终端产出的伏击：{@code M1_DISGUISED}（正面）或 {@code M1_FERAL}（背刺引爆）。 */
+    public record Ambush(int deviceId, EnemyKind kind, int x, int y, int z, boolean provoked) {
+    }
+
+    /** 真终端一次性补给（由运行时落实为玩家 +MP / +HP）。 */
+    public record SupplyGrant(int deviceId, int playerId) {
+    }
+
+    /**
+     * 一次 tick / 一次交互产生的外部效果。运行时不直接改状态，只消费本对象。
+     * 字段默认值 = 无效果（0 / 空表 / -1）。
+     */
+    public static final class Events {
+        private final List<Ambush> ambushes = new ArrayList<>();
+        private final List<SupplyGrant> supplies = new ArrayList<>();
+        private final List<Integer> observationsCompleted = new ArrayList<>();
+        private boolean allObservationDisabled;
+        private boolean shatterDrainEnemyMana;
+        private double enemyManaPerEnemy;
+        private double playerManaGrant;
+        private int playerManaTargetId = -1;
+
+        public List<Ambush> ambushes() {
+            return Collections.unmodifiableList(ambushes);
+        }
+
+        public List<SupplyGrant> supplies() {
+            return Collections.unmodifiableList(supplies);
+        }
+
+        public List<Integer> observationsCompleted() {
+            return Collections.unmodifiableList(observationsCompleted);
+        }
+
+        /** 本 tick 所有 R1 观测装置首次全部进入 DISABLED（仅触发一次）。 */
+        public boolean allObservationDisabled() {
+            return allObservationDisabled;
+        }
+
+        /** 破坏阵列的那一 tick 为 true，仅一次。 */
+        public boolean shatterDrainEnemyMana() {
+            return shatterDrainEnemyMana;
+        }
+
+        /** POWER_HOLD 时每只施法体应通过运行时真实资源引擎 {@code vitals().addMana(...)} 获得的量。 */
+        public double enemyManaPerEnemy() {
+            return enemyManaPerEnemy;
+        }
+
+        /** POWER_TRANSFER 时受益玩家应通过 {@code PlayerStats.addMana} 获得的量。 */
+        public double playerManaGrant() {
+            return playerManaGrant;
+        }
+
+        public int playerManaTargetId() {
+            return playerManaTargetId;
+        }
+
+        public boolean isEmpty() {
+            return ambushes.isEmpty() && supplies.isEmpty() && observationsCompleted.isEmpty()
+                    && !allObservationDisabled && !shatterDrainEnemyMana
+                    && enemyManaPerEnemy == 0.0D && playerManaGrant == 0.0D;
+        }
+    }
+
+    /**
+     * 每 tick 由运行时提供的「外部观测」，保持本类零 Minecraft 依赖：
+     * <ul>
+     *   <li>{@link #channelDistance(int, int)}：读条玩家到装置锚点的距离；玩家已不在 / 已死 / 已切维
+     *       时返回 {@code NaN} 或负数，本类据此立即打断；</li>
+     *   <li>{@link #nearestEnemyDistance(int)}：已布设拟态终端最近的敌方单位距离；
+     *       无敌人时返回 {@code +∞}。</li>
+     * </ul>
+     */
+    public interface TickInput {
+        default double channelDistance(int deviceId, int playerId) {
+            return 0.0D;
+        }
+
+        default double nearestEnemyDistance(int deviceId) {
+            return Double.POSITIVE_INFINITY;
+        }
+
+        /** 不打断、不触发的默认输入（纯逻辑单测直接 {@code tick(now, TickInput.NONE)}）。 */
+        TickInput NONE = new TickInput() {
+        };
+    }
+
+    // ------------------------------------------------------------ 内部状态
+
+    private static final class Device {
+        final int id;
+        final DeviceType type;
+        final int x, y, z;
+        final int facingOrdinal;
+        final boolean mimic;
+
+        DeviceState state;
+        long stateStartTick;
+        int interactionTicks;
+        int durationTicks;
+        int targetEntityId;
+        int visualFlags;
+        double reserve;
+        long destroyConfirmAt = Long.MIN_VALUE;
+
+        Device(int id, DeviceType type, int x, int y, int z, int facingOrdinal, boolean mimic,
+               DeviceState state, int durationTicks, double reserve, int visualFlags) {
+            this.id = id;
+            this.type = type;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.facingOrdinal = facingOrdinal;
+            this.mimic = mimic;
+            this.state = state;
+            this.durationTicks = durationTicks;
+            this.reserve = reserve;
+            this.visualFlags = visualFlags;
+        }
+    }
+
+    private final List<Device> devices;
+    private boolean allObservationDisabledReported;
+    private boolean shatterPending;
+    /** 最近一次交互 / tick 的服务端 gameTime；interruptChannel(playerId) 的契约不带时刻。 */
+    private long lastTick;
+
+    private RoomDevices(List<Device> devices) {
+        this.devices = List.copyOf(devices);
+    }
+
+    // ------------------------------------------------------------ 工厂
+
+    /** 按 {@link RoomPlan.Spec} 的站点与 seed 建立确定的初始布局与状态。 */
+    public static RoomDevices create(RoomPlan.Spec spec) {
+        Objects.requireNonNull(spec, "spec");
+        return switch (spec.kind()) {
+            case R1_OBSERVATION -> r1(RoomPlan.r1TerminalIsMimic(spec.seed()));
+            case R2_POWER -> r2(RoomPlan.r2WestTerminalIsMimic(spec.seed()));
+            case LEGACY -> new RoomDevices(List.of());
+        };
+    }
+
+    /**
+     * R1：两处观测装置（id 0 / 1，坐标严格取 {@link RoomPlan}）+ 一台可选 M12 终端（id 2）。
+     *
+     * @param terminalMimic 单元测试可直接指定终端真伪
+     */
+    public static RoomDevices r1(boolean terminalMimic) {
+        List<Device> list = new ArrayList<>(3);
+        RoomPlan.Anchor a = RoomPlan.R1_OBSERVATION_A;
+        RoomPlan.Anchor b = RoomPlan.R1_OBSERVATION_B;
+        list.add(new Device(0, DeviceType.R1_OBSERVATION, a.x(), a.y(), a.z(), a.facingOrdinal(),
+                false, DeviceState.ACTIVE, CHANNEL_TICKS, 0.0D, 0));
+        list.add(new Device(1, DeviceType.R1_OBSERVATION, b.x(), b.y(), b.z(), b.facingOrdinal(),
+                false, DeviceState.ACTIVE, CHANNEL_TICKS, 0.0D, 0));
+        RoomPlan.Anchor t = RoomPlan.R1_TERMINAL;
+        list.add(new Device(2, DeviceType.M12_TERMINAL, t.x(), t.y(), t.z(), t.facingOrdinal(),
+                terminalMimic, DeviceState.TERMINAL_IDLE, 0, 0.0D,
+                terminalMimic ? FLAG_ANOMALY_CUE : 0));
+        return new RoomDevices(list);
+    }
+
+    /**
+     * R2：一台过载供能阵列（id 0）+ 两台 M12 终端（id 1 = 西侧 x=-9，id 2 = 东侧 x=9），
+     * 固定一真一拟态。
+     *
+     * @param westTerminalMimic 单元测试可直接指定西侧终端是否拟态
+     */
+    public static RoomDevices r2(boolean westTerminalMimic) {
+        List<Device> list = new ArrayList<>(3);
+        RoomPlan.Anchor power = RoomPlan.R2_POWER_ARRAY;
+        list.add(new Device(0, DeviceType.R2_POWER_ARRAY, power.x(), power.y(), power.z(),
+                power.facingOrdinal(), false, DeviceState.POWER_HOLD, 0, RESERVE_MAX, 0));
+        RoomPlan.Anchor west = RoomPlan.R2_TERMINAL_WEST;
+        RoomPlan.Anchor east = RoomPlan.R2_TERMINAL_EAST;
+        list.add(new Device(1, DeviceType.M12_TERMINAL, west.x(), west.y(), west.z(),
+                west.facingOrdinal(), westTerminalMimic, DeviceState.TERMINAL_IDLE, 0, 0.0D,
+                westTerminalMimic ? FLAG_ANOMALY_CUE : 0));
+        list.add(new Device(2, DeviceType.M12_TERMINAL, east.x(), east.y(), east.z(),
+                east.facingOrdinal(), !westTerminalMimic, DeviceState.TERMINAL_IDLE, 0, 0.0D,
+                !westTerminalMimic ? FLAG_ANOMALY_CUE : 0));
+        return new RoomDevices(list);
+    }
+
+    // ------------------------------------------------------------ 只读查询
+
+    public List<DeviceView> views() {
+        List<DeviceView> out = new ArrayList<>(devices.size());
+        for (Device d : devices) {
+            out.add(view(d));
+        }
+        return List.copyOf(out);
+    }
+
+    public DeviceView view(int deviceId) {
+        Device d = find(deviceId);
+        return d == null ? null : view(d);
+    }
+
+    public int size() {
+        return devices.size();
+    }
+
+    private static DeviceView view(Device d) {
+        float ratio = 0.0F;
+        if (d.type == DeviceType.R2_POWER_ARRAY) {
+            ratio = (float) Math.max(0.0D, Math.min(1.0D, d.reserve / RESERVE_MAX));
+        }
+        return new DeviceView(d.id, d.type, d.x, d.y, d.z, d.facingOrdinal, d.state,
+                d.stateStartTick, d.interactionTicks, d.durationTicks, d.targetEntityId,
+                d.visualFlags, ratio);
+    }
+
+    private Device find(int deviceId) {
+        if (deviceId < 0 || deviceId >= devices.size()) {
+            return null;
+        }
+        return devices.get(deviceId);
+    }
+
+    /** 至少存在一处 R1 观测装置，且全部已 DISABLED。 */
+    public boolean allObservationDisabled() {
+        boolean any = false;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R1_OBSERVATION) {
+                any = true;
+                if (d.state != DeviceState.DISABLED) {
+                    return false;
+                }
+            }
+        }
+        return any;
+    }
+
+    public boolean hasObservations() {
+        for (Device d : devices) {
+            if (d.type == DeviceType.R1_OBSERVATION) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 只测观察用：内部真伪，绝不进 view。 */
+    boolean isMimic(int deviceId) {
+        Device d = find(deviceId);
+        return d != null && d.mimic;
+    }
+
+    // ------------------------------------------------------------ 交互入口
+
+    /**
+     * 普通右键（{@code Action.INTERACT}）。
+     *
+     * @param distance   玩家到装置锚点的距离；R1 要求 {@code <= 3.8}
+     * @param facingDot  玩家相对装置的水平方向 · 装置朝向（1=正前，-1=正后）；只有 M12 用到
+     * @param now        服务端 gameTime
+     */
+    public Events use(int deviceId, int playerId, double distance, double facingDot, long now) {
+        lastTick = now;
+        Device d = find(deviceId);
+        Events events = new Events();
+        if (d == null) {
+            return events;
+        }
+        switch (d.type) {
+            case R1_OBSERVATION -> useObservation(d, playerId, distance, now);
+            case R2_POWER_ARRAY -> cyclePower(d, playerId, now);
+            case M12_TERMINAL -> useTerminal(d, playerId, facingDot, now, events);
+        }
+        return events;
+    }
+
+    /**
+     * 统一动作入口（客户端 R2 四态图标菜单发来的明确动作，以及 {@code ARM_BACK}）。
+     * {@code INTERACT} 等价于 {@link #use}。
+     */
+    public Events act(int deviceId, Action action, int playerId, double distance, double facingDot, long now) {
+        lastTick = now;
+        if (action == null) {
+            return new Events();
+        }
+        if (action == Action.INTERACT) {
+            return use(deviceId, playerId, distance, facingDot, now);
+        }
+        Device d = find(deviceId);
+        Events events = new Events();
+        if (d == null) {
+            return events;
+        }
+        switch (action) {
+            case SET_HOLD -> setPower(d, DeviceState.POWER_HOLD, playerId, now);
+            case SET_CUT -> setPower(d, DeviceState.POWER_CUT, playerId, now);
+            case SET_TRANSFER -> setPower(d, DeviceState.POWER_TRANSFER, playerId, now);
+            case SET_DESTROY -> setDestroy(d, now);
+            case ARM_BACK -> armBackInternal(d, facingDot, now);
+            case INTERACT -> {
+                // handled above
+            }
+        }
+        return events;
+    }
+
+    /** 显式 ARM_BACK（不透传距离；运行时已校验可达性）。只有拟态终端背面才会生效。 */
+    public Events armBack(int deviceId, int playerId, double facingDot, long now) {
+        lastTick = now;
+        Device d = find(deviceId);
+        Events events = new Events();
+        if (d != null) {
+            armBackInternal(d, facingDot, now);
+        }
+        return events;
+    }
+
+    // ---- R1
+
+    private void useObservation(Device d, int playerId, double distance, long now) {
+        if (d.state != DeviceState.ACTIVE) {
+            return;
+        }
+        // 超出开始距离（包括 NaN / 负数）不接受。
+        if (!(distance >= 0.0D) || distance > CHANNEL_START_RANGE) {
+            return;
+        }
+        d.state = DeviceState.CHANNELING;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.interactionTicks = 0;
+        d.durationTicks = CHANNEL_TICKS;
+    }
+
+    /**
+     * 玩家受伤（或任何需要打断）时调用：该玩家正在读条的全部观测装置立即退回 ACTIVE，
+     * 进度归 0。
+     *
+     * @return 被打断的装置数量
+     */
+    public int interruptChannel(int playerId) {
+        int count = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R1_OBSERVATION
+                    && d.state == DeviceState.CHANNELING
+                    && d.targetEntityId == playerId) {
+                resetObservation(d, lastTick);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static void resetObservation(Device d, long now) {
+        d.state = DeviceState.ACTIVE;
+        d.interactionTicks = 0;
+        d.targetEntityId = 0;
+        d.stateStartTick = now;
+        d.durationTicks = CHANNEL_TICKS;
+    }
+
+    // ---- R2 四态
+
+    /** 普通右键循环：HOLD → CUT → TRANSFER → HOLD（DESTROYED 永久拒绝）。 */
+    private void cyclePower(Device d, int playerId, long now) {
+        if (d.state == DeviceState.POWER_DESTROYED) {
+            return;
+        }
+        clearDestroyConfirm(d);
+        switch (d.state) {
+            case POWER_HOLD -> setPowerState(d, DeviceState.POWER_CUT, 0, now);
+            case POWER_CUT -> setPowerState(d, DeviceState.POWER_TRANSFER, playerId, now);
+            case POWER_TRANSFER -> setPowerState(d, DeviceState.POWER_HOLD, 0, now);
+            default -> {
+                // not a power state
+            }
+        }
+    }
+
+    private void setPower(Device d, DeviceState target, int playerId, long now) {
+        if (d.type != DeviceType.R2_POWER_ARRAY || d.state == DeviceState.POWER_DESTROYED) {
+            return;
+        }
+        clearDestroyConfirm(d);
+        switch (target) {
+            case POWER_HOLD, POWER_CUT -> setPowerState(d, target, 0, now);
+            case POWER_TRANSFER -> {
+                if (d.reserve > EPS) {
+                    setPowerState(d, DeviceState.POWER_TRANSFER, playerId, now);
+                } else {
+                    // 储能已空：转入转移态等于直接回到 CUT。
+                    d.reserve = 0.0D;
+                    setPowerState(d, DeviceState.POWER_CUT, 0, now);
+                }
+            }
+            default -> {
+                // no-op
+            }
+        }
+    }
+
+    private static void setPowerState(Device d, DeviceState target, int targetEntityId, long now) {
+        d.state = target;
+        d.stateStartTick = now;
+        d.targetEntityId = targetEntityId;
+        d.interactionTicks = 0;
+    }
+
+    /**
+     * SET_DESTROY 的二次确认：首次置 {@link #FLAG_DESTROY_CONFIRM} 并记下时刻；
+     * 60 tick 内再次调用才进入 {@code POWER_DESTROYED}（并排队一次性 shatter 事件）。
+     * 超时后再次 SET_DESTROY 会重新置确认位（防误触）。
+     */
+    private void setDestroy(Device d, long now) {
+        if (d.type != DeviceType.R2_POWER_ARRAY || d.state == DeviceState.POWER_DESTROYED) {
+            return;
+        }
+        if (d.destroyConfirmAt != Long.MIN_VALUE
+                && now - d.destroyConfirmAt >= 0L
+                && now - d.destroyConfirmAt <= DESTROY_CONFIRM_TICKS) {
+            // 第二次确认：永久破坏。
+            d.state = DeviceState.POWER_DESTROYED;
+            d.stateStartTick = now;
+            d.targetEntityId = 0;
+            d.interactionTicks = 0;
+            d.reserve = 0.0D;
+            d.destroyConfirmAt = Long.MIN_VALUE;
+            d.visualFlags &= ~FLAG_DESTROY_CONFIRM;
+            shatterPending = true;
+        } else {
+            d.destroyConfirmAt = now;
+            d.visualFlags |= FLAG_DESTROY_CONFIRM;
+        }
+    }
+
+    private static void clearDestroyConfirm(Device d) {
+        if (d.type == DeviceType.R2_POWER_ARRAY) {
+            d.destroyConfirmAt = Long.MIN_VALUE;
+            d.visualFlags &= ~FLAG_DESTROY_CONFIRM;
+        }
+    }
+
+    // ---- M12 终端
+
+    private void useTerminal(Device d, int playerId, double facingDot, long now, Events events) {
+        if (d.mimic) {
+            if (d.state != DeviceState.TERMINAL_IDLE) {
+                return;
+            }
+            if (facingDot < BACK_DOT) {
+                // 背面右键 = ARM_BACK：布设陷阱，不攻击玩家。
+                d.state = DeviceState.TERMINAL_ARMED;
+                d.stateStartTick = now;
+            } else {
+                triggerTerminal(d, EnemyKind.M1_DISGUISED, playerId, now, events);
+            }
+        } else if (d.state == DeviceState.TERMINAL_IDLE) {
+            // 真终端：正面 / 背面 右键都只发一次补给。
+            d.state = DeviceState.TERMINAL_USED;
+            d.stateStartTick = now;
+            events.supplies.add(new SupplyGrant(d.id, playerId));
+        }
+    }
+
+    private void armBackInternal(Device d, double facingDot, long now) {
+        if (d.type != DeviceType.M12_TERMINAL || !d.mimic || d.state != DeviceState.TERMINAL_IDLE) {
+            return;
+        }
+        if (facingDot < BACK_DOT) {
+            d.state = DeviceState.TERMINAL_ARMED;
+            d.stateStartTick = now;
+        }
+    }
+
+    private static void triggerTerminal(Device d, EnemyKind kind, int playerId, long now, Events events) {
+        d.state = DeviceState.TERMINAL_TRIGGERED;
+        d.stateStartTick = now;
+        events.ambushes.add(new Ambush(d.id, kind, d.x, d.y, d.z, true));
+    }
+
+    // ------------------------------------------------------------ Tick
+
+    /**
+     * 推进一 tick，并返回本 tick 需要运行时落实的外部效果。
+     *
+     * <p>顺序：R1 读条（距离 / 打断判定后 +1，满 20 转 DISABLED）→ R2 四态结算（HOLD 产出 1.5 MP /
+     * TRANSFER 消耗 1.5 储能并给受益者回 1.5 MP，归 0 自动切 CUT）→ 已布设 M12 的敌怪接近触发 →
+     * 一次性 shatter 事件 → 观测全关闭的一次性信号。
+     *
+     * @param now 服务端 gameTime
+     */
+    public Events tick(long now, TickInput input) {
+        Objects.requireNonNull(input, "input");
+        lastTick = now;
+        Events events = new Events();
+        for (Device d : devices) {
+            switch (d.type) {
+                case R1_OBSERVATION -> tickObservation(d, now, input, events);
+                case R2_POWER_ARRAY -> tickPower(d, now, events);
+                case M12_TERMINAL -> tickTerminal(d, now, input, events);
+            }
+        }
+        if (shatterPending) {
+            shatterPending = false;
+            events.shatterDrainEnemyMana = true;
+        }
+        boolean all = allObservationDisabled();
+        if (all && !allObservationDisabledReported) {
+            allObservationDisabledReported = true;
+            events.allObservationDisabled = true;
+        }
+        return events;
+    }
+
+    private void tickObservation(Device d, long now, TickInput input, Events events) {
+        if (d.state != DeviceState.CHANNELING) {
+            return;
+        }
+        double distance = input.channelDistance(d.id, d.targetEntityId);
+        // NaN / 负数 = 玩家已经不在了；> 4.0 = 离开读条范围：立即打断并归零。
+        if (!(distance >= 0.0D) || distance > CHANNEL_KEEP_RANGE) {
+            resetObservation(d, now);
+            return;
+        }
+        d.interactionTicks++;
+        if (d.interactionTicks >= CHANNEL_TICKS) {
+            d.interactionTicks = CHANNEL_TICKS;
+            d.state = DeviceState.DISABLED;
+            d.stateStartTick = now;
+            d.targetEntityId = 0;
+            events.observationsCompleted.add(d.id);
+        }
+    }
+
+    private void tickPower(Device d, long now, Events events) {
+        if (d.type != DeviceType.R2_POWER_ARRAY) {
+            return;
+        }
+        if (d.destroyConfirmAt != Long.MIN_VALUE
+                && (now - d.destroyConfirmAt > DESTROY_CONFIRM_TICKS || now < d.destroyConfirmAt)) {
+            // 60 tick 内没有第二次确认：清掉确认位（不改变当前四态）。
+            d.destroyConfirmAt = Long.MIN_VALUE;
+            d.visualFlags &= ~FLAG_DESTROY_CONFIRM;
+        }
+        switch (d.state) {
+            case POWER_HOLD -> events.enemyManaPerEnemy = ENEMY_MANA_PER_TICK;
+            case POWER_TRANSFER -> {
+                if (d.reserve > EPS) {
+                    double grant = Math.min(ENEMY_MANA_PER_TICK, d.reserve);
+                    d.reserve -= grant;
+                    events.playerManaGrant = grant;
+                    events.playerManaTargetId = d.targetEntityId;
+                    if (d.reserve <= EPS) {
+                        d.reserve = 0.0D;
+                        setPowerState(d, DeviceState.POWER_CUT, 0, now);
+                    }
+                } else {
+                    d.reserve = 0.0D;
+                    setPowerState(d, DeviceState.POWER_CUT, 0, now);
+                }
+            }
+            default -> {
+                // HOLD / CUT / DESTROYED: no per-tick grant.
+            }
+        }
+    }
+
+    private void tickTerminal(Device d, long now, TickInput input, Events events) {
+        if (!d.mimic || d.state != DeviceState.TERMINAL_ARMED) {
+            return;
+        }
+        double nearest = input.nearestEnemyDistance(d.id);
+        if (nearest >= 0.0D && nearest <= TRAP_RANGE) {
+            triggerTerminal(d, EnemyKind.M1_FERAL, 0, now, events);
+        }
+    }
+}

@@ -2,6 +2,8 @@ package com.ew.ew.client;
 
 import com.ew.ew.EWMod;
 import com.ew.ew.client.enemy.EnemyHudLayer;
+import com.ew.ew.client.room.ClientRoomStore;
+import com.ew.ew.client.room.DeviceInteractionHud;
 import com.ew.ew.client.overview.ClientOverviewStore;
 import com.ew.ew.client.overview.OverviewInput;
 import com.ew.ew.client.overview.OverviewSettings;
@@ -9,10 +11,12 @@ import com.ew.ew.client.overview.OverviewWheel;
 import com.ew.ew.client.overview.PersonalOverviewUi;
 import com.ew.ew.client.overview.TeamTabScreen;
 import com.ew.ew.client.overview.TeamTabLayer;
+import com.ew.ew.net.RoomActionPayload;
 import com.ew.ew.overview.OverviewModel.OverviewScene;
 import com.ew.ew.overview.OverviewModel.PersonalMode;
 import com.ew.ew.overview.OverviewModel.TeamTabMode;
 import com.ew.ew.registry.EWEntities;
+import com.ew.ew.trial.room.RoomDevices;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 
@@ -43,6 +47,8 @@ public final class EWClientEvents {
 
     /** 窗口失焦后，必须至少看到一次（聚焦状态下的）全部松开，才允许总览键再次打开。 */
     private static boolean overviewAwaitingRelease;
+    /** 上一 tick 的维度；用于切换维度时清空房间装置只读缓存。 */
+    private static net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> lastRoomDimension;
 
     /**
      * 弹丸渲染：直接借原版的 {@link ThrownItemRenderer}。
@@ -61,6 +67,7 @@ public final class EWClientEvents {
     public static void onRegisterGuiLayers(RegisterGuiLayersEvent event) {
         event.registerAboveAll(StatsHudLayer.ID, StatsHudLayer.INSTANCE);
         event.registerAboveAll(EnemyHudLayer.ID, EnemyHudLayer.INSTANCE);
+        event.registerAboveAll(DeviceInteractionHud.ID, DeviceInteractionHud.INSTANCE);
         event.registerAboveAll(CastHudLayer.ID, CastHudLayer.INSTANCE);
         event.registerAboveAll(CastWheelLayer.ID, CastWheelLayer.INSTANCE);
         event.registerAboveAll(TeamTabLayer.ID, TeamTabLayer.INSTANCE);
@@ -137,6 +144,22 @@ public final class EWClientEvents {
         if (!event.isUseItem()) {
             return;
         }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && mc.screen == null && !CastController.isCharging()
+                && ClientRoomStore.active()) {
+            var aimed = DeviceInteractionHud.aimedDevice(mc.player, 1.0F);
+            if (aimed != null && DeviceInteractionHud.isInteractable(aimed)) {
+                RoomDevices.Action action = (aimed.type() == RoomDevices.DeviceType.R2_POWER_ARRAY
+                        && mc.player.isShiftKeyDown())
+                        ? RoomDevices.Action.SET_DESTROY
+                        : RoomDevices.Action.INTERACT;
+                net.neoforged.neoforge.client.network.ClientPacketDistributor.sendToServer(
+                        new RoomActionPayload(aimed.id(), action.ordinal()));
+                event.setCanceled(true);
+                event.setSwingHand(true);
+                return;
+            }
+        }
         if (CastController.shouldInterceptUse()) {
             event.setCanceled(true);
             event.setSwingHand(false);
@@ -149,6 +172,9 @@ public final class EWClientEvents {
         ClientRunes.clear();
         ClientSpells.clear();
         ClientOverviewStore.clear();
+        ClientRoomStore.clear();
+        DeviceInteractionHud.clear();
+        lastRoomDimension = null;
         EnemyHudLayer.clear();
         overviewAwaitingRelease = false;
     }
@@ -158,6 +184,8 @@ public final class EWClientEvents {
         CastController.clearSession();
         ClientRunes.clear();
         ClientOverviewStore.clear();
+        ClientRoomStore.clear();
+        DeviceInteractionHud.clear();
         EnemyHudLayer.clear();
         overviewAwaitingRelease = false;
     }
@@ -184,6 +212,12 @@ public final class EWClientEvents {
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         Minecraft minecraft = Minecraft.getInstance();
+        var level = minecraft.level;
+        var dimension = level == null ? null : level.dimension();
+        if (!java.util.Objects.equals(dimension, lastRoomDimension)) {
+            lastRoomDimension = dimension;
+            ClientRoomStore.clear();
+        }
         LocalPlayer player = minecraft.player;
         if (player != null) {
             MonsterInputLock.tick(player, minecraft);

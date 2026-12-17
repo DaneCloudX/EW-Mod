@@ -1,10 +1,14 @@
 package com.ew.ew.trial;
 
 import java.util.*;
+import com.ew.ew.command.TrialDebug;
+import com.ew.ew.net.RoomActionPayload;
 import com.ew.ew.player.*;
 import com.ew.ew.system.Tale;
 import com.ew.ew.system.MonsterSystem;
 import com.ew.ew.system.SpellCaster;
+import com.ew.ew.trial.room.RoomPlan;
+import com.ew.ew.trial.room.RoomRuntime;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -16,7 +20,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.*;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -38,10 +41,26 @@ public final class Trials {
     ServerPlayer player(){return player;}
     TrialRun run(){return run;}
     int ticks(){return ticks;}
+    /** S26.3：供 /ew debug room 判断是否与正式试炼冲突。 */
+    public static boolean trialInProgress(){return current!=null;}
+    /** S26.3：试炼维度（调试房间与正式试炼共用）。 */
+    public static ServerLevel trialLevel(net.minecraft.server.MinecraftServer server){return server.getLevel(DIM);}
+    /** S26.3 C2S 房间动作入口：正式试炼优先，否则交给独立调试房间。 */
+    public static void handleRoomAction(ServerPlayer p,RoomActionPayload payload){
+        if(current!=null && current.player==p){
+            if(current.roomRuntime!=null && current.run.phase()==FIGHT && p.level()==current.arena)
+                current.roomRuntime.onAction(p,payload.deviceId(),payload.actionOrdinal());
+            return;
+        }
+        TrialDebug.debugRoomAction(p,payload.deviceId(),payload.actionOrdinal());
+    }
     private final ServerPlayer player;
     private final ServerLevel arena;
     private final TrialRun run;
     private final List<Mob> wave=new ArrayList<>();
+    private final long seed;
+    /** S26.3：RELAY（R1）/ VAULT（R2）由它接管刷怪、装置交互与结算；其余房间为 null。 */
+    private RoomRuntime roomRuntime;
     private int ticks;
     private int doorReady;
     private boolean entering=true;
@@ -49,7 +68,9 @@ public final class Trials {
     private Trials(ServerPlayer p,ServerLevel level) {
         player=p;
         arena=level;
-        run=new TrialRun(p.getRandom().nextLong());
+        long seed=p.getRandom().nextLong();
+        run=new TrialRun(seed);
+        this.seed=seed;
     }
     private static int say(ServerPlayer p,String s){
         p.sendSystemMessage(Component.literal("§6回响试炼 §8· §f"+s));
@@ -100,6 +121,7 @@ public final class Trials {
         if(hall && (Gallery.role(p)!=role || Gallery.fate(p)==null || Gallery.gift(p)==0 || Gallery.origin(p).isEmpty()))
             return say(p,"请在琥珀门选择职业和祝福后启动");
         if(current!=null) return say(p,"试炼场已占用");
+        if(TrialDebug.isDebugRoomActive()) return say(p,"调试房间仍在使用，请先 /ew debug room clear");
         if((!hall && p.level().dimension()!=Level.OVERWORLD) || !p.isAlive() || p.isSpectator() ||
            p.isPassenger() || p.isSleeping() || MonsterSystem.isLocked(p)) return say(p,"请在主世界正常状态下进入");
         var level=p.level().getServer().getLevel(DIM);
@@ -114,7 +136,7 @@ public final class Trials {
         level.getChunkSource().addTicketWithRadius(TicketType.ENDER_PEARL,new net.minecraft.world.level.ChunkPos(0,0),3);
         t.build();
         p.setData(TRIAL_HOME,hall?Gallery.origin(p):p.getX()+" "+p.getY()+" "+p.getZ()+" "+p.getYRot()+" "+p.getXRot());
-        if(!p.teleportTo(level,.5,65,5.5,Set.of(),180,0,true)){
+        if(!p.teleportTo(level,RoomPlan.SPAWN_X,RoomPlan.SPAWN_Y,RoomPlan.SPAWN_Z,Set.of(),RoomPlan.SPAWN_YAW,0,true)){
             p.setData(TRIAL_HOME,"");
             return say(p,"传送失败");
         }
@@ -141,33 +163,30 @@ public final class Trials {
         else say(p,"请用 /trial leave 重试返回");
     }
     private void build(){
-        for(int x=-9;x<=9;x++) for(int z=-9;z<=9;z++){
-            int r=Math.max(Math.abs(x),Math.abs(z));
-            for(int y=64;y<=72;y++){
-                var block=y==64?(r==7 || r==0?Blocks.SEA_LANTERN:Blocks.DEEPSLATE_TILES):
-                    y==72?Blocks.POLISHED_BLACKSTONE:r==9?((x+z)%4==0?Blocks.CHISELED_DEEPSLATE:Blocks.DEEPSLATE_BRICKS):Blocks.AIR;
-                arena.setBlock(new BlockPos(x,y,z),block.defaultBlockState(),2);
-            }
-        }
+        // 共享 31×31×15 外壳统一由 RoomBuilder 按 RoomPlan 边界铺；LEGACY 分支只铺外壳，
+        // 内部陈设由 layout() 负责。上游精装修 RoomBuilder 时这里会自动跟随。
+        com.ew.ew.trial.room.RoomBuilder.buildRoom(arena,new RoomPlan.Spec(run.site(),seed),List.of());
     }
     private void clearStaleEnemies(){
-        for(var item:arena.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,new AABB(-10,63,-10,11,75,11))) item.discard();
-        for(var orb:arena.getEntitiesOfClass(ExperienceOrb.class,new AABB(-10,63,-10,11,75,11))) orb.discard();
-        for(var m:arena.getEntitiesOfClass(Mob.class,new AABB(-10,63,-10,11,75,11)))
+        var bounds=RoomPlan.clearBounds();
+        for(var item:arena.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,bounds)) item.discard();
+        for(var orb:arena.getEntitiesOfClass(ExperienceOrb.class,bounds)) orb.discard();
+        for(var m:arena.getEntitiesOfClass(Mob.class,bounds))
             if(m.entityTags().contains("ew_trial")) m.discard();
     }
     // Reuse the loaded arena. Only the shell, cover and northern terminals change.
     private void terminals(){
-        for(int x=-6;x<=6;x++)for(int y=65;y<=68;y++){
+        for(int x=-RoomPlan.TERMINAL_HALF_WIDTH;x<=RoomPlan.TERMINAL_HALF_WIDTH;x++)
+            for(int y=RoomPlan.TERMINAL_MIN_Y;y<=RoomPlan.TERMINAL_MAX_Y;y++){
             var block=Blocks.DEEPSLATE_BRICKS;
-            if(run.phase()==PICK && x%5==0 && y<=67)
+            if(run.phase()==PICK && x%RoomPlan.PICK_LAMP_SPACING==0 && y<=67)
                 block=x<0?Blocks.SEA_LANTERN:x==0?Blocks.OCHRE_FROGLIGHT:Blocks.PEARLESCENT_FROGLIGHT;
             if(run.phase()==ROUTE){
-                int distance=run.doors().size()==1?Math.abs(x):Math.abs(Math.abs(x)-3);
+                int distance=run.doors().size()==1?Math.abs(x):Math.abs(Math.abs(x)-RoomPlan.ROUTE_DOOR_OFFSET);
                 if(distance<=1)block=y==68||distance==1?Blocks.SEA_LANTERN:
                     x<0?Blocks.CYAN_CONCRETE:x>0?Blocks.ORANGE_CONCRETE:Blocks.RED_CONCRETE;
             }
-            arena.setBlock(new BlockPos(x,y,-9),block.defaultBlockState(),2);
+            arena.setBlock(new BlockPos(x,y,RoomPlan.NORTH_WALL_Z),block.defaultBlockState(),2);
         }
     }
     private void layout(){
@@ -179,19 +198,19 @@ public final class Trials {
             case NEST -> Blocks.PURPUR_BLOCK;
             case CORE -> Blocks.RED_NETHER_BRICKS;
         };
-        for(int x=-8;x<=8;x++)for(int z=-8;z<=8;z++){
+        // 共享 31×31×15 外壳已经由 build() / RoomBuilder 铺好：这里先清空内部，再画 LEGACY 陈设。
+        for(int x=RoomPlan.MIN_X+1;x<RoomPlan.MAX_X;x++)
+            for(int z=RoomPlan.MIN_Z+1;z<RoomPlan.MAX_Z;z++)
+                for(int y=RoomPlan.FLOOR_Y+1;y<RoomPlan.CEILING_Y;y++)
+                    arena.setBlock(new BlockPos(x,y,z),Blocks.AIR.defaultBlockState(),2);
+        int inner=RoomPlan.MAX_X-1;
+        int ring=inner-2;
+        for(int x=-inner;x<=inner;x++)for(int z=-inner;z<=inner;z++){
             int a=Math.abs(x),b=Math.abs(z);
-            if(Math.max(a,b)==6 || a==8 || b==8)
-                arena.setBlock(new BlockPos(x,64,z),trim.defaultBlockState(),2);
-            if(a==8 || b==8){
-                for(int y=65;y<=71;y++){
-                    boolean rib=(a==8?b:a)%4==0;
-                    var block=y==71||rib?(rib && y==69?Blocks.SEA_LANTERN:trim):Blocks.AIR;
-                    if(z==-8 && y<71)block=Blocks.AIR;
-                    arena.setBlock(new BlockPos(x,y,z),block.defaultBlockState(),2);
-                }
-            }
-            if(a>5||b>4)continue;
+            if(a==ring||b==ring)
+                arena.setBlock(new BlockPos(x,RoomPlan.FLOOR_Y,z),trim.defaultBlockState(),2);
+            if((a==ring||b==ring) && (a+b)%6==0)
+                arena.setBlock(new BlockPos(x,RoomPlan.FLOOR_Y,z),Blocks.SEA_LANTERN.defaultBlockState(),2);
             boolean cover=switch(run.site()){
                 case ENTRY -> a==4 && b==3 && x*z>0;
                 case RELAY -> a==3 && b==3;
@@ -200,36 +219,47 @@ public final class Trials {
                 case NEST -> a>=2 && a<=4 && z==(x>0?2:-2);
                 case CORE -> a==5 && b==4;
             };
-            for(int h=0;h<3;h++)
-                arena.setBlock(new BlockPos(x,65+h,z),(cover?(h==2?Blocks.SHROOMLIGHT:trim):Blocks.AIR).defaultBlockState(),2);
+            if(cover) for(int h=0;h<3;h++)
+                arena.setBlock(new BlockPos(x,RoomPlan.FLOOR_Y+1+h,z),
+                    (h==2?Blocks.SHROOMLIGHT:trim).defaultBlockState(),2);
         }
-        terminals();
     }
     private void spawn(){
+        if(roomRuntime!=null){roomRuntime.stop();roomRuntime=null;}
         wave.clear();
-        if(!player.teleportTo(arena,.5,65,5.5,Set.of(),180,0,true)){run.fail();return;}
+        if(!player.teleportTo(arena,RoomPlan.SPAWN_X,RoomPlan.SPAWN_Y,RoomPlan.SPAWN_Z,Set.of(),RoomPlan.SPAWN_YAW,0,true)){run.fail();return;}
+        if(RoomPlan.usesDevices(RoomPlan.forSite(run.site()))){
+            var spec=new RoomPlan.Spec(run.site(),seed);
+            roomRuntime=RoomRuntime.create(arena,spec,player);
+            com.ew.ew.trial.room.RoomBuilder.buildRoom(arena,spec,roomRuntime.devices().views());
+            roomRuntime.spawnWave();
+            roomRuntime.sendSnapshot(player);
+            status();
+            return;
+        }
         layout();
+        terminals(); // 进入战斗：把上一阶段留在北墙的灯 / 光门刷回普通墙砖
         int bonus=2*(run.room()-1);
+        var spawns=RoomPlan.legacySpawnPoints(run.site());
         switch(run.site()){
             case ENTRY -> {
-                add(EntityType.HUSK,-3,20,"沙影");
-                add(player.getRandom().nextBoolean()?EntityType.SPIDER:EntityType.HUSK,3,16,"游荡者");
+                add(EntityType.HUSK,spawns.get(0),20,"沙影");
+                add(player.getRandom().nextBoolean()?EntityType.SPIDER:EntityType.HUSK,spawns.get(1),16,"游荡者");
             }
-            case RELAY -> {for(int x:new int[]{-4,0,4})add(EntityType.SPIDER,x,10+bonus,"回响幼蛛");}
-            case INFIRMARY -> {for(int x:new int[]{-3,3})add(EntityType.HUSK,x,18+bonus,"残损沙影");}
-            case VAULT -> {
-                add(EntityType.VINDICATOR,0,34+bonus,"精英 · 断誓者");
-                add(EntityType.HUSK,3,16+bonus,"守库者");
+            case INFIRMARY -> {
+                add(EntityType.HUSK,spawns.get(0),18+bonus,"残损沙影");
+                add(EntityType.HUSK,spawns.get(1),18+bonus,"残损沙影");
             }
-            case NEST -> {for(int x:new int[]{-5,-2,2,5})add(EntityType.SPIDER,x,14+bonus,"潜伏者");}
-            case CORE -> add(EntityType.RAVAGER,0,70,"首领 · 回响巨兽");
+            case NEST -> {for(var at:spawns)add(EntityType.SPIDER,at,14+bonus,"潜伏者");}
+            case CORE -> add(EntityType.RAVAGER,spawns.get(0),70,"首领 · 回响巨兽");
+            case RELAY, VAULT -> { /* RoomRuntime 已接管，不会走到这里 */ }
         }
         status();
     }
-    private void add(EntityType<? extends Mob> type,int x,int hp,String name){
+    private void add(EntityType<? extends Mob> type,RoomPlan.Point at,int hp,String name){
         var mob=type.create(arena,EntitySpawnReason.EVENT);
         if(mob==null){run.fail();return;}
-        mob.setPos(x+.5,65,-5.5);
+        mob.setPos(at.x(),at.y(),at.z());
         mob.setCustomName(Component.literal(name));
         mob.setCustomNameVisible(true);
         mob.addTag("ew_trial");
@@ -242,12 +272,23 @@ public final class Trials {
     }
     private int status(){
         say(player,"第 "+run.room()+" / "+TrialRun.LAST+" 关 · "+run.site().title+" · "+
-            (run.phase()==PICK?"右键北墙三盏灯选奖励（从左到右）":run.phase()==ROUTE?"右键北墙光门前进":"击败全部敌人")+" · /trial leave 撤离");
+            (run.phase()==PICK?"右键北墙三盏灯选奖励（从左到右）":run.phase()==ROUTE?"右键北墙光门前进":fightTip())+" · /trial leave 撤离");
         for(int j=0;j<run.doors().size();j++)
             say(player,(run.doors().size()==1?"中门":j==0?"左门":"右门")+" /trial route "+(j+1)+"  "+run.doors().get(j).description());
         int i=0;
         for(var g:run.offers()) say(player,"/trial pick "+(++i)+"  "+g.text);
         return 1;
+    }
+    private String fightTip(){
+        if(roomRuntime==null) return "击败全部敌人";
+        if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
+            int done=0;
+            for(var v:roomRuntime.devices().views())
+                if(v.type()==com.ew.ew.trial.room.RoomDevices.DeviceType.R1_OBSERVATION
+                    && v.state()==com.ew.ew.trial.room.RoomDevices.DeviceState.DISABLED) done++;
+            return "读完两处观测装置（"+done+"/2）或清场";
+        }
+        return "击败全部敌人 · 供能阵列四态影响敌方回蓝";
     }
     private int pick(int index){
         var g=run.pick(index);
@@ -266,6 +307,7 @@ public final class Trials {
         return 1;
     }
     private void discard(){
+        if(roomRuntime!=null){roomRuntime.stop();roomRuntime=null;}
         for(var mob:wave) if(!mob.isRemoved()) mob.discard();
         wave.clear();
         clearStaleEnemies();
@@ -318,37 +360,65 @@ public final class Trials {
             }
             return;
         }
-        for(var mob:wave) if(mob.isRemoved() && !mob.isDeadOrDying()){finish("敌人异常离场");return;}
-        wave.removeIf(LivingEntity::isDeadOrDying);
-        if(wave.isEmpty()){
-            run.clear();
-            if(run.phase()==WON) finish("通关");
-            else {
-                if(run.healOnClear()>0)player.heal(run.healOnClear());
-                if(run.manaOnClear()>0)PlayerStats.addMana(player,run.manaOnClear());
-                if(run.room()>1)say(player,"清场 · "+run.site().description());
-                terminals();
-                status();
-            }
+        if(roomRuntime!=null){
+            RoomRuntime.Outcome outcome=roomRuntime.tick();
+            if(outcome==RoomRuntime.Outcome.FAILED){finish("敌人异常离场");return;}
+            if(outcome==RoomRuntime.Outcome.CLEARED){cleared();return;}
+            if(ticks%40==0) player.sendOverlayMessage(Component.literal(runtimeOverlay()));
             return;
         }
+        for(var mob:wave) if(mob.isRemoved() && !mob.isDeadOrDying()){finish("敌人异常离场");return;}
+        wave.removeIf(LivingEntity::isDeadOrDying);
+        if(wave.isEmpty()){cleared();return;}
         if(run.room()==TrialRun.LAST && !roar && wave.getFirst().getType()==EntityType.RAVAGER && wave.getFirst().getHealth()<=35){
             roar=true;
             say(player,"巨兽怒吼 · 两只回响幼蛛加入战斗");
-            add(EntityType.SPIDER,-2,10,"回响幼蛛");
-            add(EntityType.SPIDER,2,10,"回响幼蛛");
+            var roarSpawns=RoomPlan.coreRoarSpawns();
+            add(EntityType.SPIDER,roarSpawns.get(0),10,"回响幼蛛");
+            add(EntityType.SPIDER,roarSpawns.get(1),10,"回响幼蛛");
         }
         if(ticks%40==0) player.sendOverlayMessage(Component.literal("回响试炼 · "+run.room()+"/"+TrialRun.LAST+" "+run.site().title+"  敌人 "+wave.size()+"  剩余 "+((18000-ticks)/20)+" 秒"));
     }
+    /** 房间清场（击杀清场或 R1 读条通关）后的统一结算：奖励、阶段推进与胜利收束。 */
+    private void cleared(){
+        run.clear();
+        if(run.phase()==WON) finish("通关");
+        else {
+            if(run.healOnClear()>0)player.heal(run.healOnClear());
+            if(run.manaOnClear()>0)PlayerStats.addMana(player,run.manaOnClear());
+            if(run.room()>1)say(player,"清场 · "+run.site().description());
+            terminals();
+            status();
+        }
+    }
+    private String runtimeOverlay(){
+        String head="回响试炼 · "+run.room()+"/"+TrialRun.LAST+" "+run.site().title;
+        if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
+            int done=0;
+            for(var v:roomRuntime.devices().views())
+                if(v.type()==com.ew.ew.trial.room.RoomDevices.DeviceType.R1_OBSERVATION
+                    && v.state()==com.ew.ew.trial.room.RoomDevices.DeviceState.DISABLED) done++;
+            return head+"  观测 "+done+"/2  敌人 "+roomRuntime.wave().size()+"  剩余 "+((18000-ticks)/20)+" 秒";
+        }
+        return head+"  敌人 "+roomRuntime.wave().size()+"  剩余 "+((18000-ticks)/20)+" 秒";
+    }
     @SubscribeEvent public static void tick(ServerTickEvent.Post e){
         if(current!=null) current.tick();
+        TrialDebug.tickDebugRoom();
     }
     @SubscribeEvent public static void damage(LivingDamageEvent.Pre e){
+        if(e.getEntity() instanceof ServerPlayer hurt) TrialDebug.debugOnPlayerDamaged(hurt);
         var t=current;
         if(t==null || e.getEntity().level()!=t.arena) return;
-        if(e.getEntity()==t.player) e.setNewDamage(e.getNewDamage()*t.run.incoming());
-        if(e.getSource().getEntity()==t.player && t.wave.contains(e.getEntity()))
+        if(e.getEntity()==t.player){
+            e.setNewDamage(e.getNewDamage()*t.run.incoming());
+            if(t.roomRuntime!=null) t.roomRuntime.onPlayerDamaged(t.player);
+        }
+        if(e.getSource().getEntity()==t.player && t.isWaveMob(e.getEntity()))
             e.setNewDamage(e.getNewDamage()*t.run.outgoing());
+    }
+    private boolean isWaveMob(net.minecraft.world.entity.Entity entity){
+        return wave.contains(entity) || (roomRuntime!=null && roomRuntime.ownsMob(entity));
     }
     @SubscribeEvent(priority=EventPriority.HIGHEST)
     public static void lethal(LivingDeathEvent e){
@@ -367,21 +437,28 @@ public final class Trials {
         var arena=e.getServer().getLevel(DIM);
         if(arena!=null && !arena.players().isEmpty()){
             for(var p:List.copyOf(arena.players()))
-                if(!owns(p) && p.isAlive() && p.tickCount%20==0) home(p);
+                if(!owns(p) && p.isAlive() && p.tickCount%20==0 && !TrialDebug.ownsDebugPlayer(p)) home(p);
         }
     }
     @SubscribeEvent public static void blockUse(net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.RightClickBlock e){
         if(e.getEntity().level().dimension()!=DIM)return;
         e.setCanceled(true);
-        if(!(e.getEntity() instanceof ServerPlayer p)||!owns(p)||!p.isAlive()||
+        if(!(e.getEntity() instanceof ServerPlayer p)||!p.isAlive()||
             e.getHand()!=net.minecraft.world.InteractionHand.MAIN_HAND)return;
+        if(TrialDebug.debugBlockUse(p,e.getPos()))return;
+        if(!owns(p))return;
         var pos=e.getPos();
-        if(pos.getZ()!=-9||pos.getY()<65||pos.getY()>68)return;
+        if(current.run.phase()==FIGHT && current.roomRuntime!=null){
+            current.roomRuntime.interact(p,pos);
+            return;
+        }
+        if(pos.getZ()!=RoomPlan.NORTH_WALL_Z||pos.getY()<RoomPlan.TERMINAL_MIN_Y||pos.getY()>RoomPlan.TERMINAL_MAX_Y)return;
         int x=pos.getX();
-        if(current.run.phase()==PICK && pos.getY()<=67 && Math.abs(x)<=5 && x%5==0)current.pick(x/5+2);
+        if(current.run.phase()==PICK && pos.getY()<=67 && Math.abs(x)<=RoomPlan.PICK_LAMP_SPACING
+            && x%RoomPlan.PICK_LAMP_SPACING==0)current.pick(x/RoomPlan.PICK_LAMP_SPACING+2);
         else if(current.run.phase()==ROUTE && current.ticks>=current.doorReady){
             if(current.run.doors().size()==1 && Math.abs(x)<=1)current.travel(1);
-            else if(current.run.doors().size()==2 && Math.abs(Math.abs(x)-3)<=1)current.travel(x<0?1:2);
+            else if(current.run.doors().size()==2 && Math.abs(Math.abs(x)-RoomPlan.ROUTE_DOOR_OFFSET)<=1)current.travel(x<0?1:2);
         }
     }
     @SubscribeEvent public static void breakBlock(net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.LeftClickBlock e){
@@ -390,5 +467,5 @@ public final class Trials {
     @SubscribeEvent public static void placeBlock(net.neoforged.neoforge.event.level.BlockEvent.EntityPlaceEvent e){
         if(e.getLevel() instanceof ServerLevel level && level.dimension()==DIM) e.setCanceled(true);
     }
-    @SubscribeEvent public static void stop(ServerStoppedEvent e){current=null;}
+    @SubscribeEvent public static void stop(ServerStoppedEvent e){current=null;TrialDebug.resetDebugRoom();}
 }

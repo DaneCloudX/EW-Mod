@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 class EnemyCodecServerSafetyTest {
 
     private static final Path ENEMY_SRC = Path.of("src/main/java/com/ew/ew/enemy");
+    private static final Path ROOM_SRC = Path.of("src/main/java/com/ew/ew/trial/room");
     private static final Path TEXTURE_DIR = Path.of("src/main/resources/assets/ew/textures/entity");
     private static final Path LANG_DIR = Path.of("src/main/resources/assets/ew/lang");
 
@@ -78,6 +79,48 @@ class EnemyCodecServerSafetyTest {
                 assertFalse(line.contains("net.minecraft."),
                         name + ":" + (i + 1) + " must stay Minecraft-free -> " + line.trim());
             }
+        }
+    }
+
+    // ------------------------------------------------------------ S26.3 房间层双端安全
+
+    @Test
+    void roomPackageHasZeroClientClassReferencesInEveryFile() throws IOException {
+        assertTrue(Files.isDirectory(ROOM_SRC), "room source dir missing: " + ROOM_SRC.toAbsolutePath());
+        List<Path> sources;
+        try (Stream<Path> files = Files.walk(ROOM_SRC)) {
+            sources = files.filter(p -> p.toString().endsWith(".java")).sorted().toList();
+        }
+        // S26.3 新增的四个房间文件必须在扫描范围内（防止空目录 / 改名假绿）。
+        List<String> names = sources.stream().map(p -> p.getFileName().toString()).toList();
+        assertTrue(names.containsAll(List.of("RoomPlan.java", "RoomDevices.java", "RoomBuilder.java",
+                "RoomRuntime.java")), "scanned files: " + names);
+
+        List<String> violations = new ArrayList<>();
+        for (Path file : sources) {
+            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+            for (int i = 0; i < lines.size(); i++) {
+                String line = lines.get(i);
+                if (line.contains("net.minecraft.client") || line.contains("com.ew.ew.client")) {
+                    violations.add(file + ":" + (i + 1) + " -> " + line.trim());
+                }
+            }
+        }
+        assertTrue(violations.isEmpty(),
+                "com.ew.ew.trial.room.* must not reference client classes:\n" + String.join("\n", violations));
+    }
+
+    @Test
+    void roomDevicesStateMachineStaysOneHundredPercentPureJava() throws IOException {
+        Path file = ROOM_SRC.resolve("RoomDevices.java");
+        assertTrue(Files.isRegularFile(file), "missing pure logic RoomDevices.java");
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            assertFalse(line.contains("net.minecraft."),
+                    "RoomDevices.java:" + (i + 1) + " must stay Minecraft-free -> " + line.trim());
+            assertFalse(line.contains("TrialHumanoid"),
+                    "RoomDevices.java:" + (i + 1) + " must not touch entities -> " + line.trim());
         }
     }
 

@@ -102,6 +102,22 @@ public final class EWNetwork {
                 PersonalOverviewPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(
                         () -> com.ew.ew.client.overview.ClientOverviewStore.acceptPersonal(payload)));
+
+        // S26.3 房间装置：S2C 只读视图快照 + C2S 明确动作（版本仍为 "18"，只追加注册）。
+        registrar.playToClient(
+                RoomDevicesPayload.TYPE,
+                RoomDevicesPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(
+                        () -> com.ew.ew.client.room.ClientRoomStore.accept(payload)));
+
+        registrar.playToServer(
+                RoomActionPayload.TYPE,
+                RoomActionPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player() instanceof ServerPlayer player) {
+                        com.ew.ew.trial.Trials.handleRoomAction(player, payload);
+                    }
+                }));
     }
 
     private EWNetwork() {

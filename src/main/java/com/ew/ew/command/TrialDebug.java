@@ -1,9 +1,15 @@
 package com.ew.ew.command;
 
+import com.ew.ew.EWMod;
 import com.ew.ew.enemy.EnemyProfile;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.registry.EWEntities;
+import com.ew.ew.trial.TrialRun;
+import com.ew.ew.trial.Trials;
+import com.ew.ew.trial.room.RoomBuilder;
+import com.ew.ew.trial.room.RoomPlan;
+import com.ew.ew.trial.room.RoomRuntime;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
@@ -11,12 +17,19 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.level.Level;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * S26.2 试手小怪的快捷刷怪命令（挂在 {@code /ew debug enemy} 下）。
@@ -34,6 +47,13 @@ public final class TrialDebug {
 
     public static final String TAG = "ew_debug_enemy";
     public static final double CLEAR_RADIUS = 64.0D;
+
+    // ------------------------------------------------------------ S26.3 独立调试房间
+
+    private static final ResourceKey<Level> TRIAL_DIM = ResourceKey.create(Registries.DIMENSION,
+            Identifier.fromNamespaceAndPath(EWMod.MODID, "trial"));
+    private static RoomRuntime debugRoom;
+    private static UUID debugOwnerId;
 
     private TrialDebug() {
     }
@@ -57,6 +77,153 @@ public final class TrialDebug {
                             return builder.buildFuture();
                         })
                         .executes(TrialDebug::spawnNamed));
+    }
+
+    /**
+     * {@code /ew debug room <r1|r2|clear>}。
+     * <ul>
+     *   <li>r1 / r2：在 {@code ew:trial} 维度中心直接建房、刷怪、开独立 {@link RoomRuntime}，
+     *       并把执行命令的玩家送到 (0.5, 65.0, 12.5) 朝北——不需要先 /trial start；</li>
+     *   <li>clear：停掉调试运行时，清掉调试状态和所有带 {@code ew_trial} 标签的残余怪。</li>
+     * </ul>
+     */
+    public static LiteralArgumentBuilder<CommandSourceStack> roomNode() {
+        return Commands.literal("room")
+                .then(Commands.literal("r1").executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R1_OBSERVATION)))
+                .then(Commands.literal("r2").executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R2_POWER)))
+                .then(Commands.literal("clear").executes(TrialDebug::clearRoom));
+    }
+
+    private static int startRoom(CommandContext<CommandSourceStack> ctx, RoomPlan.RoomKind kind)
+            throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        if (Trials.trialInProgress()) {
+            ctx.getSource().sendFailure(Component.literal("正式试炼进行中；先 /trial leave 再开调试房间"));
+            return 0;
+        }
+        ServerLevel level = Trials.trialLevel(ctx.getSource().getServer());
+        if (level == null) {
+            ctx.getSource().sendFailure(Component.literal("ew:trial 维度不存在"));
+            return 0;
+        }
+        // 重开：先停旧调试运行时，再清掉上一次的残余怪。
+        resetDebugRoom();
+        clearTrialMobs(level);
+
+        TrialRun.Room site = kind == RoomPlan.RoomKind.R1_OBSERVATION ? TrialRun.Room.RELAY : TrialRun.Room.VAULT;
+        RoomPlan.Spec spec = new RoomPlan.Spec(site, player.getRandom().nextLong());
+        RoomRuntime room = RoomRuntime.create(level, spec, player);
+        room.setAllowPostClearInteract(true);
+        // Keep the arena chunks loaded while the player changes dimension.
+        level.getChunkSource().addTicketWithRadius(net.minecraft.server.level.TicketType.ENDER_PEARL,
+                new net.minecraft.world.level.ChunkPos(0, 0), 3);
+        RoomBuilder.buildRoom(level, spec, room.devices().views());
+        room.spawnWave();
+        if (!player.teleportTo(level, RoomPlan.SPAWN_X, RoomPlan.SPAWN_Y, RoomPlan.SPAWN_Z,
+                java.util.Set.of(), RoomPlan.SPAWN_YAW, 0.0F, true)) {
+            room.stop();
+            ctx.getSource().sendFailure(Component.literal("传送到调试房间失败"));
+            return 0;
+        }
+        debugRoom = room;
+        debugOwnerId = player.getUUID();
+        // 传送进入 ew:trial 维度后再发快照，避免客户端切维清理把第一帧快照冲掉。
+        room.sendSnapshot(player);
+        ctx.getSource().sendSuccess(() -> Component.literal("调试房间 " + kind + " 已就绪 · 站到装置前右键 / 发动作包 · /ew debug room clear 清理"), false);
+        return 1;
+    }
+
+    private static int clearRoom(CommandContext<CommandSourceStack> ctx) {
+        if (Trials.trialInProgress()) {
+            ctx.getSource().sendFailure(Component.literal("正式试炼进行中，不能用调试清理"));
+            return 0;
+        }
+        ServerLevel level = Trials.trialLevel(ctx.getSource().getServer());
+        resetDebugRoom();
+        int removed = level == null ? 0 : clearTrialMobs(level);
+        final int count = removed;
+        ctx.getSource().sendSuccess(() -> Component.literal("已清理调试房间状态与 " + count + " 只残余试炼怪"), false);
+        return count;
+    }
+
+    /** 清掉房间里带 ew_trial 标签的残余怪（正式试炼与调试房间共用此标签）。 */
+    private static int clearTrialMobs(ServerLevel level) {
+        int count = 0;
+        for (Mob mob : level.getEntitiesOfClass(Mob.class, RoomPlan.clearBounds())) {
+            if (mob.entityTags().contains("ew_trial")) {
+                mob.discard();
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // ---- 由 Trials 的每 tick / 伤害事件转发（同一服务端 tick 循环，不再另起订阅者） ----
+
+    public static void tickDebugRoom() {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped()) {
+            return;
+        }
+        RoomRuntime.Outcome outcome = room.tick();
+        if (outcome == RoomRuntime.Outcome.CLEARED) {
+            notifyOwner(room, "调试房间通关");
+        } else if (outcome == RoomRuntime.Outcome.FAILED) {
+            notifyOwner(room, "敌人异常离场");
+        }
+    }
+
+    public static boolean debugBlockUse(ServerPlayer player, BlockPos pos) {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped() || player.level() != room.level() || !room.ownedBy(player)) {
+            return false;
+        }
+        room.interact(player, pos);
+        return true;
+    }
+
+    public static boolean debugRoomAction(ServerPlayer player, int deviceId, int actionOrdinal) {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped() || player.level() != room.level() || !room.ownedBy(player)) {
+            return false;
+        }
+        return room.onAction(player, deviceId, actionOrdinal);
+    }
+
+    public static void debugOnPlayerDamaged(ServerPlayer player) {
+        RoomRuntime room = debugRoom;
+        if (room != null && !room.stopped() && room.ownedBy(player)) {
+            room.onPlayerDamaged(player);
+        }
+    }
+
+    public static boolean isDebugRoomActive() {
+        return debugRoom != null && !debugRoom.stopped();
+    }
+
+    public static boolean ownsDebugPlayer(ServerPlayer player) {
+        return debugRoom != null && player != null && player.getUUID().equals(debugOwnerId);
+    }
+
+    /** 停掉调试运行时（不清理方块；下次 r1/r2 会重新 buildRoom）。 */
+    public static void resetDebugRoom() {
+        RoomRuntime room = debugRoom;
+        debugRoom = null;
+        debugOwnerId = null;
+        if (room != null) {
+            room.stop();
+        }
+    }
+
+    private static void notifyOwner(RoomRuntime room, String message) {
+        if (debugOwnerId == null) {
+            return;
+        }
+        for (ServerPlayer player : room.level().players()) {
+            if (player.getUUID().equals(debugOwnerId)) {
+                player.sendSystemMessage(Component.literal("§6调试房间 §8· §f" + message));
+            }
+        }
     }
 
     // ------------------------------------------------------------ 单个

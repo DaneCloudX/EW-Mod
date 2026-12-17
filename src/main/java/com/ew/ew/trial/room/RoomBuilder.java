@@ -1,0 +1,738 @@
+package com.ew.ew.trial.room;
+
+import java.util.List;
+import java.util.Objects;
+
+import com.ew.ew.registry.TaleMaterials;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LightBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Half;
+
+/**
+ * S26.3 房间建筑美术层（Relc 军事设施 × SUNA 模拟环境）。
+ *
+ * <p>严格遵守双策划冻结的视觉规范与 {@link RoomPlan} 唯一坐标真源：
+ * <ul>
+ *   <li>40% 深色石质承重（{@code tale_deck} / 磨制深板岩 / 深板岩砖）、25% 金属装甲与散热（{@code tale_titanium / tale_vent}）、
+ *       18% 浅色陶瓷路径与设备外壳（{@code tale_ceramic}）、10% 管线与格栅（{@code tale_flux / tale_rack / copper_grate}）、
+ *       5% 玻璃/栏杆/锁链、2% 功能灯带；</li>
+ *   <li>严禁常驻红橙 / 紫色环境装饰，把红橙预警与淡紫感知的色彩优先级完整留给战斗机制；</li>
+ *   <li>使用隐藏式原版 {@link Blocks#LIGHT} 补光，保证明暗层次与高辨识度而不满地铺灯；</li>
+ *   <li>对外只暴露 {@link #buildRoom(ServerLevel, RoomPlan.Spec, List)} 与 {@link #refreshDevice(ServerLevel, RoomDevices.DeviceView)}，
+ *       仅在装置状态切换时做局部静态方块替换，绝不逐 tick 刷方块。</li>
+ * </ul>
+ */
+public final class RoomBuilder {
+
+    private RoomBuilder() {
+    }
+
+    // ================================================================ 冻结入口
+
+    public static void buildRoom(ServerLevel level, RoomPlan.Spec spec, List<RoomDevices.DeviceView> devices) {
+        Objects.requireNonNull(level, "level");
+        Objects.requireNonNull(spec, "spec");
+        buildShell(level, spec.kind());
+        switch (spec.kind()) {
+            case R1_OBSERVATION -> buildObservationHall(level);
+            case R2_POWER -> buildPowerChamber(level);
+            case LEGACY -> {
+                // LEGACY 的站点陈设由 Trials.layoutLegacy 接管；这里已搭好统一 31×31×15 科技外壳。
+            }
+        }
+        if (devices != null) {
+            for (RoomDevices.DeviceView device : devices) {
+                buildDeviceStructure(level, device);
+                refreshDevice(level, device);
+            }
+        }
+        placeAmbientLighting(level, spec.kind());
+    }
+
+    /**
+     * 装置状态变化时局部替换实体方块（零逐 tick 方块刷屏）。
+     * R2 阵列切换四态时，同步切换地面 4 条对角供能导槽的静态灯块。
+     */
+    public static void refreshDevice(ServerLevel level, RoomDevices.DeviceView device) {
+        if (level == null || device == null) {
+            return;
+        }
+        switch (device.type()) {
+            case R1_OBSERVATION -> refreshObservationDevice(level, device);
+            case R2_POWER_ARRAY -> refreshPowerArray(level, device);
+            case M12_TERMINAL -> refreshTerminal(level, device);
+        }
+    }
+
+    // ================================================================ 统一 31×31×15 科技巨构外壳
+
+    private static void buildShell(ServerLevel level, RoomPlan.RoomKind kind) {
+        for (int x = RoomPlan.MIN_X; x <= RoomPlan.MAX_X; x++) {
+            for (int z = RoomPlan.MIN_Z; z <= RoomPlan.MAX_Z; z++) {
+                int ax = Math.abs(x);
+                int az = Math.abs(z);
+                int r = Math.max(ax, az);
+                for (int y = RoomPlan.FLOOR_Y - 1; y <= RoomPlan.CEILING_Y; y++) {
+                    Block block;
+                    if (y == RoomPlan.FLOOR_Y - 1) {
+                        block = Blocks.POLISHED_DEEPSLATE;
+                    } else if (y == RoomPlan.FLOOR_Y) {
+                        block = floorBlock(x, z, r);
+                    } else if (y == RoomPlan.CEILING_Y) {
+                        block = (ax % 6 == 0 || az % 6 == 0)
+                                ? Blocks.WAXED_CUT_COPPER : Blocks.POLISHED_BLACKSTONE;
+                    } else if (r == 15) {
+                        block = wallBlock(x, y, z, ax, az);
+                    } else {
+                        block = Blocks.AIR;
+                    }
+                    set(level, x, y, z, block);
+                }
+            }
+        }
+
+        // 南门入口拱框（z = 15）：高辨识度冷白陶瓷门廊，给玩家清晰进场锚点。
+        for (int x = -3; x <= 3; x++) {
+            for (int y = 65; y <= 70; y++) {
+                boolean frame = Math.abs(x) == 3 || y == 70;
+                if (frame) {
+                    set(level, x, y, RoomPlan.SOUTH_WALL_Z, Blocks.SMOOTH_QUARTZ);
+                } else if (Math.abs(x) <= 2 && y <= 69) {
+                    set(level, x, y, RoomPlan.SOUTH_WALL_Z, Blocks.GRAY_CONCRETE);
+                }
+            }
+        }
+        // 北墙过渡肋框（预留 x∈[-6,6], y∈[65,68] 给 Trials 奖励灯与光门，绝不覆盖终端区）。
+        for (int x = -8; x <= 8; x++) {
+            set(level, x, 70, RoomPlan.NORTH_WALL_Z, Blocks.SMOOTH_QUARTZ);
+            set(level, x, 69, RoomPlan.NORTH_WALL_Z,
+                    Math.abs(x) % 4 == 0 ? Blocks.SEA_LANTERN : Blocks.WAXED_CUT_COPPER);
+        }
+
+        // 顶部两侧逐层内收的倒置肋拱（通用巨构纵深感，绝不遮挡战斗视线）。
+        if (kind == RoomPlan.RoomKind.LEGACY) {
+            for (int z : new int[]{-10, 0, 10}) {
+                for (int x = -14; x <= 14; x++) {
+                    set(level, x, 77, z, Blocks.WAXED_CUT_COPPER);
+                }
+            }
+        }
+    }
+
+    private static Block floorBlock(int x, int z, int r) {
+        if (r == 14) {
+            return Blocks.DEEPSLATE_TILES;
+        }
+        if ((Math.abs(x) % 5 == 0) && (Math.abs(z) % 5 == 0)) {
+            return Blocks.CHISELED_DEEPSLATE;
+        }
+        return Blocks.POLISHED_DEEPSLATE;
+    }
+
+    private static Block wallBlock(int x, int y, int z, int ax, int az) {
+        if (y == 65 || y == 77) {
+            return Blocks.POLISHED_DEEPSLATE;
+        }
+        boolean rib = (ax == 15 ? az : ax) % 5 == 0;
+        if (rib) {
+            return (y == 68 || y == 73) ? Blocks.WAXED_CUT_COPPER : Blocks.DEEPSLATE_TILES;
+        }
+        if (y == 72) {
+            return Blocks.SMOOTH_QUARTZ;
+        }
+        if (y == 71) {
+            return Blocks.DEEPSLATE_TILES;
+        }
+        return Blocks.DEEPSLATE_BRICKS;
+    }
+
+    // ================================================================ R1 · Relc 交叉观测廊
+
+    private static void buildObservationHall(ServerLevel level) {
+        // 1) 2 秒读懂动线的地面分区：
+        //    南门 5 格宽冷白陶瓷入口 → z=10 分叉为左右两条冷白侧道直通阶梯，每 4 格嵌一段短灯带；
+        //    中央保持深色 deck + 两组克制的琥珀短警戒刻线（不铺发光十字，避免误认攻击判定）。
+        for (int z = 10; z <= 14; z++) {
+            for (int x = -2; x <= 2; x++) {
+                boolean edge = Math.abs(x) == 2;
+                set(level, x, RoomPlan.FLOOR_Y, z,
+                        edge ? Blocks.SMOOTH_QUARTZ : Blocks.POLISHED_DEEPSLATE);
+            }
+        }
+        // 横向分叉引导带（z = 10..11）
+        for (int x = -12; x <= 12; x++) {
+            set(level, x, RoomPlan.FLOOR_Y, 10, Blocks.SMOOTH_QUARTZ);
+            if (Math.abs(x) == 6 || Math.abs(x) == 11) {
+                set(level, x, RoomPlan.FLOOR_Y, 10, Blocks.SEA_LANTERN);
+            }
+        }
+        // 左右两条沿墙绕后冷白路径（x = -13..-10 与 x = 10..13，z = -1..10）
+        for (int z = -1; z <= 10; z++) {
+            for (int side : new int[]{-1, 1}) {
+                int inner = side * 10;
+                int outer = side * 13;
+                int lo = Math.min(inner, outer);
+                int hi = Math.max(inner, outer);
+                for (int x = lo; x <= hi; x++) {
+                    boolean border = x == lo || x == hi;
+                    boolean lamp = !border && Math.floorMod(z, 4) == 2 && Math.abs(x) == 11;
+                    set(level, x, RoomPlan.FLOOR_Y, z,
+                            lamp ? Blocks.SEA_LANTERN
+                                    : border ? Blocks.SMOOTH_QUARTZ : Blocks.DEEPSLATE_TILES);
+                }
+            }
+        }
+        // 中央交叉火力区低调琥珀警戒短刻（仅 2 格短线，提示此处在狙击视线内）。
+        for (int d : new int[]{-4, 4}) {
+            set(level, d, RoomPlan.FLOOR_Y, 3, Blocks.OCHRE_FROGLIGHT);
+            set(level, d, RoomPlan.FLOOR_Y, -3, Blocks.OCHRE_FROGLIGHT);
+        }
+
+        // 2) 左右悬挑式军事观测高台（左 +4 在 y=68，右 +5 在 y=69；左 1 琥珀标识灯、右 2 琥珀标识灯）。
+        buildObservationPlatform(level, RoomPlan.R1_LEFT_PLATFORM, true);
+        buildObservationPlatform(level, RoomPlan.R1_RIGHT_PLATFORM, false);
+
+        // 3) 4 格宽冷白边绕后阶梯（左 x=-13..-10 上 4 级；右 x=10..13 上 5 级，顺畅冲刺登台）。
+        buildWideFlankStairs(level, -13, -10, -2, 4);
+        buildWideFlankStairs(level, 10, 13, -1, 5);
+
+        // 4) 三组实心装甲掩体（100% 完整实体方块，可靠阻断 M7 视线）：
+        //    前 (3, 7) 5×2×3、中 (-3, 1) 5×2×3、后 (1, -5) 4×2×3。
+        buildCoverWall(level, 3, 7, 5, 2, 3);
+        buildCoverWall(level, -3, 1, 5, 2, 3);
+        buildCoverWall(level, 1, -5, 4, 2, 3);
+
+        // 5) 五组天花板横向承重肋梁（z = -12, -6, 0, 6, 12）+ 两侧逐层内收斜撑，营造巨大地下设施压迫感。
+        for (int z : new int[]{-12, -6, 0, 6, 12}) {
+            for (int x = -14; x <= 14; x++) {
+                int ax = Math.abs(x);
+                if (ax >= 13) {
+                    set(level, x, 75, z, Blocks.WAXED_CUT_COPPER);
+                    set(level, x, 76, z, Blocks.POLISHED_DEEPSLATE);
+                    set(level, x, 77, z, Blocks.POLISHED_DEEPSLATE);
+                } else if (ax >= 10) {
+                    set(level, x, 76, z, Blocks.WAXED_CUT_COPPER);
+                    set(level, x, 77, z, Blocks.POLISHED_DEEPSLATE);
+                } else {
+                    set(level, x, 77, z, ax % 4 == 0 ? Blocks.SMOOTH_QUARTZ : Blocks.WAXED_CUT_COPPER);
+                }
+            }
+            // 两侧倒置楼梯斜撑
+            setStair(level, -12, 75, z, Direction.WEST, Half.TOP, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, 12, 75, z, Direction.EAST, Half.TOP, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, -9, 76, z, Direction.WEST, Half.TOP, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, 9, 76, z, Direction.EAST, Half.TOP, Blocks.POLISHED_DEEPSLATE_STAIRS);
+        }
+        // 角落视觉锁链（远离主战斗视线）。
+        for (int x : new int[]{-14, 14}) {
+            for (int z : new int[]{9, 13}) {
+                for (int y = 73; y <= 77; y++) {
+                    setRaw(level, x, y, z, Blocks.IRON_CHAIN.defaultBlockState());
+                }
+            }
+        }
+    }
+
+    private static void buildObservationPlatform(ServerLevel level, RoomPlan.Platform p, boolean left) {
+        int floorY = p.floorY();
+        int frontZ = p.maxZ();      // -6，面向南侧主战场
+        int innerX = left ? p.maxX() : p.minX(); // -7 或 +7，朝向中庭
+        int outerX = left ? p.minX() : p.maxX(); // -14 或 +14，贴侧墙
+
+        // 底部承重与机械散热结构（不做空壳也不做整块实心方砖）：
+        // 留出内侧斜切悬挑，内底配纵向 tale_vent / tale_rack 散热舱。
+        for (int x = p.minX(); x <= p.maxX(); x++) {
+            for (int z = p.minZ(); z <= p.maxZ(); z++) {
+                boolean frontRow = z == frontZ;
+                boolean innerCol = x == innerX;
+                boolean underSupport = !frontRow && !innerCol;
+                for (int y = RoomPlan.FLOOR_Y + 1; y < floorY; y++) {
+                    if (underSupport) {
+                        boolean ventStripe = (x + z) % 2 == 0 && y > RoomPlan.FLOOR_Y + 1;
+                        set(level, x, y, z, ventStripe ? Blocks.DEEPSLATE_TILES : Blocks.DEEPSLATE_BRICKS);
+                    } else if (y == floorY - 1 && (frontRow || innerCol)) {
+                        // 悬挑斜撑托梁
+                        Direction facing = frontRow ? Direction.NORTH : (left ? Direction.WEST : Direction.EAST);
+                        setStair(level, x, y, z, facing, Half.TOP, Blocks.POLISHED_DEEPSLATE_STAIRS);
+                    }
+                }
+                // 顶面平台甲板：边缘浅陶瓷 + 内区深甲板
+                boolean edge = x == p.minX() || x == p.maxX() || z == p.minZ() || z == p.maxZ();
+                set(level, x, floorY, z, edge ? Blocks.SMOOTH_QUARTZ : Blocks.POLISHED_DEEPSLATE);
+            }
+        }
+
+        // 前沿与中庭侧半高装甲护墙 + 宽敞真实射击口（绝不用玻璃挡 M7 箭矢！）。
+        for (int x = p.minX(); x <= p.maxX(); x++) {
+            // 留出楼梯接入点（左 x=-13..-10，右 x=10..13）不堵路！
+            boolean stairEntrance = left ? (x >= -13 && x <= -10) : (x >= 10 && x <= 13);
+            if (!stairEntrance) {
+                set(level, x, floorY + 1, frontZ, Blocks.WAXED_CUT_COPPER);
+            }
+        }
+        // 中庭侧（x = ±7）装深灰玻璃板护栏（仅作侧面视觉分层，不挡南向射击口）。
+        for (int z = p.minZ() + 1; z <= frontZ - 1; z++) {
+            set(level, innerX, floorY + 1, z, Blocks.WAXED_CUT_COPPER);
+            if (z >= p.minZ() + 2 && z <= frontZ - 2) {
+                setRaw(level, innerX, floorY + 2, z, Blocks.GRAY_STAINED_GLASS_PANE.defaultBlockState());
+            }
+        }
+
+        // 高台底部正面标识灯带：左台 1 条琥珀灯、右台 2 条琥珀灯，远距离一秒区分 A / B！
+        int midX = (p.minX() + p.maxX()) / 2;
+        if (left) {
+            set(level, midX, floorY, frontZ, Blocks.OCHRE_FROGLIGHT);
+            set(level, midX + 1, floorY, frontZ, Blocks.OCHRE_FROGLIGHT);
+        } else {
+            set(level, midX - 2, floorY, frontZ, Blocks.OCHRE_FROGLIGHT);
+            set(level, midX + 1, floorY, frontZ, Blocks.OCHRE_FROGLIGHT);
+            set(level, midX + 2, floorY, frontZ, Blocks.OCHRE_FROGLIGHT);
+        }
+        // 侧墙立柱装甲收口
+        for (int y = floorY + 1; y <= floorY + 4; y++) {
+            set(level, outerX, y, p.minZ(), Blocks.WAXED_CUT_COPPER);
+            set(level, outerX, y, frontZ, Blocks.WAXED_CUT_COPPER);
+        }
+    }
+
+    /** 4 格宽冷白陶瓷边连续绕后阶梯，每级带实心支撑与入口白边引导。 */
+    private static void buildWideFlankStairs(ServerLevel level, int minX, int maxX, int startZ, int steps) {
+        // 阶梯底部入口白边
+        for (int x = minX; x <= maxX; x++) {
+            set(level, x, RoomPlan.FLOOR_Y, startZ + 1, Blocks.SMOOTH_QUARTZ);
+        }
+        for (int i = 0; i < steps; i++) {
+            int y = RoomPlan.FLOOR_Y + 1 + i;
+            int z = startZ - i;
+            for (int x = minX; x <= maxX; x++) {
+                for (int fill = RoomPlan.FLOOR_Y + 1; fill < y; fill++) {
+                    set(level, x, fill, z, Blocks.DEEPSLATE_BRICKS);
+                }
+                boolean edge = x == minX || x == maxX;
+                Block stairBlock = edge ? Blocks.QUARTZ_STAIRS : Blocks.POLISHED_DEEPSLATE_STAIRS;
+                setStair(level, x, y, z, Direction.NORTH, Half.BOTTOM, stairBlock);
+            }
+        }
+    }
+
+    /** 完整实体方块装甲掩体（100% 阻挡 M7 视线，中央金属脊柱 + 顶部浅陶瓷压顶）。 */
+    private static void buildCoverWall(ServerLevel level, int cx, int cz, int width, int depth, int height) {
+        int x0 = cx - width / 2;
+        int x1 = x0 + width - 1;
+        int z0 = cz - depth / 2;
+        int z1 = z0 + depth - 1;
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                for (int dy = 0; dy < height; dy++) {
+                    int y = RoomPlan.FLOOR_Y + 1 + dy;
+                    Block block;
+                    if (dy == height - 1) {
+                        block = (x == cx) ? Blocks.SMOOTH_QUARTZ : Blocks.WAXED_CUT_COPPER;
+                    } else if (x == cx) {
+                        block = Blocks.WAXED_CUT_COPPER;
+                    } else if (dy == 1 && (x == x0 || x == x1)) {
+                        block = Blocks.DEEPSLATE_TILES;
+                    } else {
+                        block = Blocks.DEEPSLATE_BRICKS;
+                    }
+                    set(level, x, y, z, block);
+                }
+            }
+        }
+    }
+
+    // ================================================================ R2 · 过载供能室
+
+    private static void buildPowerChamber(ServerLevel level) {
+        // 1) 八角削角内壁（|x| + |z| >= 24 削掉四个方角），彻底打破方盒子观感。
+        for (int x = RoomPlan.MIN_X + 1; x <= RoomPlan.MAX_X - 1; x++) {
+            for (int z = RoomPlan.MIN_Z + 1; z <= RoomPlan.MAX_Z - 1; z++) {
+                int sum = Math.abs(x) + Math.abs(z);
+                if (sum >= 24) {
+                    for (int y = RoomPlan.FLOOR_Y + 1; y < RoomPlan.CEILING_Y; y++) {
+                        boolean face = sum == 24;
+                        Block block;
+                        if (!face) {
+                            block = Blocks.DEEPSLATE_BRICKS;
+                        } else if (y == 65 || y == 77) {
+                            block = Blocks.POLISHED_DEEPSLATE;
+                        } else if (y == 72) {
+                            block = Blocks.SMOOTH_QUARTZ;
+                        } else if ((x - z) % 3 == 0) {
+                            block = Blocks.WAXED_CUT_COPPER;
+                        } else {
+                            block = Blocks.DEEPSLATE_TILES;
+                        }
+                        set(level, x, y, z, block);
+                    }
+                }
+            }
+        }
+
+        // 2) 外环净宽通道地面纹路（同心八角冷白引导圈）
+        for (int x = -13; x <= 13; x++) {
+            for (int z = -13; z <= 13; z++) {
+                int r = Math.max(Math.abs(x), Math.abs(z));
+                int man = Math.abs(x) + Math.abs(z);
+                if ((r == 11 && man <= 18) || (man == 18 && r <= 11)) {
+                    set(level, x, RoomPlan.FLOOR_Y, z, Blocks.DEEPSLATE_TILES);
+                }
+                if (r == 5 && man <= 8) {
+                    set(level, x, RoomPlan.FLOOR_Y, z, Blocks.SMOOTH_QUARTZ);
+                }
+            }
+        }
+
+        // 3) 抬高 1 格的 9×9 切角八角中央基座（y = 65）：外圈装甲金属 + 内圈浅陶瓷 + 中心 flux + 四角机械固定臂。
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                int ax = Math.abs(dx);
+                int az = Math.abs(dz);
+                int man = ax + az;
+                if (man > 6) {
+                    continue;
+                }
+                boolean outer = ax == 4 || az == 4 || man == 6;
+                boolean innerRing = !outer && (ax == 2 || az == 2 || man == 3);
+                Block block;
+                if (ax <= 1 && az <= 1) {
+                    block = Blocks.WAXED_OXIDIZED_CUT_COPPER; // tale_flux
+                } else if (outer) {
+                    block = Blocks.WAXED_CUT_COPPER; // tale_titanium
+                } else if (innerRing) {
+                    block = Blocks.SMOOTH_QUARTZ; // tale_ceramic
+                } else {
+                    block = Blocks.POLISHED_DEEPSLATE; // tale_deck
+                }
+                set(level, dx, RoomPlan.FLOOR_Y + 1, dz, block);
+            }
+        }
+        // 四向台阶方便无障碍走上中央基座（东/西/南/北各 3 格宽）。
+        for (int s = -1; s <= 1; s++) {
+            setStair(level, s, 65, 5, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, s, 65, -5, Direction.SOUTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, 5, 65, s, Direction.WEST, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, -5, 65, s, Direction.EAST, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+        }
+        // 基座四角向内弯折的小型机械固定臂（(±2, 66, ±2)）。
+        for (int sx : new int[]{-1, 1}) {
+            for (int sz : new int[]{-1, 1}) {
+                setRaw(level, sx * 2, 66, sz * 2, Blocks.COPPER_GRATE.defaultBlockState());
+                setStair(level, sx * 2, 67, sz * 2,
+                        sx > 0 ? Direction.WEST : Direction.EAST, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            }
+        }
+
+        // 4) 四根导能掩体柱（中心 (±8, 65, ±8)，3×3 切角、6 格高，兼具掩体与视觉纵深）+ 对角导槽底框。
+        for (RoomPlan.Point pillar : RoomPlan.R2_PILLARS) {
+            int cx = (int) Math.floor(pillar.x());
+            int cz = (int) Math.floor(pillar.z());
+            buildConduitPillar(level, cx, cz);
+        }
+        // 初始铺设对角导槽外沿装甲（中心灯带由 refreshPowerArray 按四态切换）。
+        for (int sx : new int[]{-1, 1}) {
+            for (int sz : new int[]{-1, 1}) {
+                for (int k = 4; k <= 7; k++) {
+                    int x = sx * k;
+                    int z = sz * k;
+                    set(level, x, RoomPlan.FLOOR_Y, z, Blocks.WAXED_OXIDIZED_CUT_COPPER);
+                    set(level, x - sx, RoomPlan.FLOOR_Y, z, Blocks.DEEPSLATE_TILES);
+                    set(level, x, RoomPlan.FLOOR_Y, z - sz, Blocks.DEEPSLATE_TILES);
+                }
+            }
+        }
+
+        // 5) 顶部悬垂集能装置（y = 74..77，直径 11 格，锁链吊挂，与中央悬浮核心留出 3 格以上视觉留白）。
+        for (int x = -5; x <= 5; x++) {
+            for (int z = -5; z <= 5; z++) {
+                int man = Math.abs(x) + Math.abs(z);
+                int r = Math.max(Math.abs(x), Math.abs(z));
+                if (r == 5 && man <= 7) {
+                    set(level, x, 75, z, Blocks.WAXED_CUT_COPPER);
+                    set(level, x, 76, z, Blocks.POLISHED_DEEPSLATE);
+                } else if (r == 3 && man <= 4) {
+                    set(level, x, 74, z, Blocks.SMOOTH_QUARTZ);
+                }
+            }
+        }
+        for (int sx : new int[]{-1, 1}) {
+            for (int sz : new int[]{-1, 1}) {
+                for (int y = 75; y <= 77; y++) {
+                    setRaw(level, sx * 4, y, sz * 4, Blocks.IRON_CHAIN.defaultBlockState());
+                }
+                setRaw(level, sx * 2, 73, sz * 2, Blocks.LIGHTNING_ROD.defaultBlockState());
+            }
+        }
+        set(level, 0, 74, 0, Blocks.WAXED_OXIDIZED_CUT_COPPER);
+        set(level, 0, 75, 0, Blocks.SEA_LANTERN);
+    }
+
+    private static void buildConduitPillar(ServerLevel level, int cx, int cz) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                boolean corner = Math.abs(dx) == 1 && Math.abs(dz) == 1;
+                if (corner) {
+                    // 切角仅在底部与顶部做装甲护脚，中段收细，保证外环通行宽敞且掩体扎实。
+                    set(level, cx + dx, 65, cz + dz, Blocks.POLISHED_DEEPSLATE);
+                    set(level, cx + dx, 70, cz + dz, Blocks.WAXED_CUT_COPPER);
+                    continue;
+                }
+                for (int dy = 0; dy < 6; dy++) {
+                    int y = RoomPlan.FLOOR_Y + 1 + dy;
+                    Block block;
+                    if (dx == 0 && dz == 0) {
+                        block = (dy == 5) ? Blocks.SEA_LANTERN : Blocks.WAXED_OXIDIZED_CUT_COPPER;
+                    } else if (dy == 0 || dy == 5) {
+                        block = Blocks.WAXED_CUT_COPPER;
+                    } else if (dy == 3) {
+                        block = Blocks.SMOOTH_QUARTZ;
+                    } else {
+                        block = Blocks.DEEPSLATE_BRICKS;
+                    }
+                    set(level, cx + dx, y, cz + dz, block);
+                }
+            }
+        }
+        setRaw(level, cx, 71, cz, Blocks.LIGHTNING_ROD.defaultBlockState());
+    }
+
+    // ================================================================ 装置静态结构与状态切换
+
+    private static void buildDeviceStructure(ServerLevel level, RoomDevices.DeviceView device) {
+        switch (device.type()) {
+            case R1_OBSERVATION -> buildObservationDeviceBase(level, device);
+            case R2_POWER_ARRAY -> buildPowerArrayFrame(level, device);
+            case M12_TERMINAL -> buildTerminalStructure(level, device);
+        }
+    }
+
+    /** R1 观测装置：3×3 底座 + 4 格高环形观测头（锚点 (x, y, z) 落在核心基座，确保命中箱居中）。 */
+    private static void buildObservationDeviceBase(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        // 3×3 底部装甲饰边（落在平台表面 y-1 及底座角）
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                boolean corner = Math.abs(dx) == 1 && Math.abs(dz) == 1;
+                set(level, x + dx, y - 1, z + dz,
+                        corner ? Blocks.SMOOTH_QUARTZ : Blocks.POLISHED_DEEPSLATE);
+            }
+        }
+        set(level, x, y, z, Blocks.WAXED_CUT_COPPER);
+        setRaw(level, x, y + 1, z, Blocks.LIGHTNING_ROD.defaultBlockState());
+        set(level, x, y + 2, z, Blocks.CYAN_CONCRETE);
+        set(level, x - 1, y + 2, z, Blocks.OCHRE_FROGLIGHT);
+        set(level, x + 1, y + 2, z, Blocks.OCHRE_FROGLIGHT);
+        set(level, x, y + 3, z, Blocks.SMOOTH_QUARTZ);
+    }
+
+    private static void refreshObservationDevice(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        Block lamp;
+        Block core;
+        switch (d.state()) {
+            case CHANNELING -> {
+                lamp = Blocks.SMOOTH_QUARTZ;
+                core = Blocks.SEA_LANTERN;
+            }
+            case DISABLED -> {
+                lamp = Blocks.DEEPSLATE_TILES;
+                core = Blocks.GRAY_CONCRETE;
+            }
+            default -> {
+                lamp = Blocks.OCHRE_FROGLIGHT;
+                core = Blocks.CYAN_CONCRETE;
+            }
+        }
+        set(level, x, y + 2, z, core);
+        set(level, x - 1, y + 2, z, lamp);
+        set(level, x + 1, y + 2, z, lamp);
+    }
+
+    /** R2 中央阵列实体骨架：底层锚点 (0,66,0)，四角细铁栏立柱留出悬浮 3D 几何核心的通透视野。 */
+    private static void buildPowerArrayFrame(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        set(level, x, y, z, Blocks.WAXED_OXIDIZED_CUT_COPPER);
+        for (int dx : new int[]{-1, 1}) {
+            for (int dz : new int[]{-1, 1}) {
+                set(level, x + dx, y, z + dz, Blocks.WAXED_CUT_COPPER);
+                setRaw(level, x + dx, y + 1, z + dz, Blocks.IRON_BARS.defaultBlockState());
+                setRaw(level, x + dx, y + 2, z + dz, Blocks.IRON_BARS.defaultBlockState());
+                set(level, x + dx, y + 3, z + dz, Blocks.SMOOTH_QUARTZ);
+            }
+        }
+        // 中央 (0,67..68,0) 保持空气，给 RoomDeviceRenderer 的三维切角菱形核心完整空间！
+        set(level, x, y + 1, z, Blocks.AIR);
+        set(level, x, y + 2, z, Blocks.AIR);
+        set(level, x, y + 3, z, Blocks.AIR);
+        setRaw(level, x, y + 4, z, Blocks.COPPER_GRATE.defaultBlockState());
+    }
+
+    private static void refreshPowerArray(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        Block coreBase;
+        Block conduit;
+        Block crown;
+        switch (d.state()) {
+            case POWER_CUT -> {
+                coreBase = Blocks.GRAY_CONCRETE;
+                conduit = Blocks.WAXED_CUT_COPPER;
+                crown = Blocks.POLISHED_DEEPSLATE;
+            }
+            case POWER_TRANSFER -> {
+                coreBase = Blocks.PEARLESCENT_FROGLIGHT;
+                conduit = Blocks.SMOOTH_QUARTZ;
+                crown = Blocks.SEA_LANTERN;
+            }
+            case POWER_DESTROYED -> {
+                coreBase = Blocks.POLISHED_BLACKSTONE;
+                conduit = Blocks.DEEPSLATE_TILES;
+                crown = Blocks.COPPER_GRATE;
+            }
+            default -> {
+                // POWER_HOLD：青蓝导槽点亮，核心充能
+                coreBase = Blocks.SEA_LANTERN;
+                conduit = Blocks.SEA_LANTERN;
+                crown = Blocks.WAXED_OXIDIZED_CUT_COPPER;
+            }
+        }
+        set(level, x, y, z, coreBase);
+        if (d.state() == RoomDevices.DeviceState.POWER_DESTROYED) {
+            setRaw(level, x, y + 4, z, Blocks.COPPER_GRATE.defaultBlockState());
+            setRaw(level, x + 1, y + 2, z + 1, Blocks.AIR.defaultBlockState());
+            setRaw(level, x - 1, y + 2, z - 1, Blocks.AIR.defaultBlockState());
+        } else {
+            set(level, x, y + 4, z, crown);
+        }
+
+        // 同步刷新 4 条对角供能导槽的静态灯块（仅在四态切换时触发一次）。
+        for (int sx : new int[]{-1, 1}) {
+            for (int sz : new int[]{-1, 1}) {
+                for (int k = 4; k <= 7; k++) {
+                    Block block = (k % 2 == 0) ? conduit : Blocks.WAXED_OXIDIZED_CUT_COPPER;
+                    set(level, sx * k, RoomPlan.FLOOR_Y, sz * k, block);
+                }
+            }
+        }
+    }
+
+    /**
+     * M12 工业接入终端（宽 2 × 深 2 × 高 3 风格）：
+     * 真假终端使用 100% 相同的方块组合，绝不靠方块差异或材质包提前泄底！
+     * 背面布置铜格栅 + 避雷针接线口，暗示玩家可绕到背面执行维护/反利用操作。
+     */
+    private static void buildTerminalStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        Direction front = directionOf(d.facingOrdinal());
+        Direction back = front.getOpposite();
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        int bx = x + back.getStepX();
+        int bz = z + back.getStepZ();
+
+        // 主体前柱（位于锚点 (x, y..y+2, z)）
+        set(level, x, y, z, Blocks.DEEPSLATE_TILES);         // vent 底座
+        set(level, x, y + 1, z, Blocks.CYAN_CONCRETE);       // monitor 屏幕
+        set(level, x, y + 2, z, Blocks.SMOOTH_QUARTZ);       // ceramic 顶罩
+
+        // 背面维护接口柱（后退 1 格：铜格栅 + 避雷针 + 倒置操作台檐）
+        set(level, bx, y, bz, Blocks.WAXED_CUT_COPPER);
+        setRaw(level, bx, y + 1, bz, Blocks.COPPER_GRATE.defaultBlockState());
+        setRaw(level, bx, y + 2, bz, Blocks.LIGHTNING_ROD.defaultBlockState());
+    }
+
+    private static void refreshTerminal(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        Block screen = switch (d.state()) {
+            case TERMINAL_ARMED -> Blocks.OCHRE_FROGLIGHT;
+            case TERMINAL_TRIGGERED -> Blocks.POLISHED_BLACKSTONE;
+            case TERMINAL_USED -> Blocks.GRAY_CONCRETE;
+            default -> Blocks.CYAN_CONCRETE; // IDLE：真假完全一致
+        };
+        set(level, x, y + 1, z, screen);
+    }
+
+    // ================================================================ 隐藏式 Light Block 氛围照明
+
+    private static void placeAmbientLighting(ServerLevel level, RoomPlan.RoomKind kind) {
+        BlockState softLight = Blocks.LIGHT.defaultBlockState().setValue(LightBlock.LEVEL, 12);
+        BlockState accentLight = Blocks.LIGHT.defaultBlockState().setValue(LightBlock.LEVEL, 14);
+
+        // 均匀覆盖中上空域的隐藏光源（只在当前为空气处放置，绝不覆盖任何建筑方块）。
+        int[] xs = {-11, -5, 0, 5, 11};
+        int[] zs = {-11, -5, 0, 5, 11};
+        for (int x : xs) {
+            for (int z : zs) {
+                setLightIfAir(level, x, 72, z, softLight);
+            }
+        }
+        if (kind == RoomPlan.RoomKind.R1_OBSERVATION) {
+            // 左右高台与阶梯局部清晰补光
+            setLightIfAir(level, -11, 72, -9, accentLight);
+            setLightIfAir(level, 11, 73, -9, accentLight);
+            setLightIfAir(level, -11, 68, -2, softLight);
+            setLightIfAir(level, 11, 68, -2, softLight);
+        } else if (kind == RoomPlan.RoomKind.R2_POWER) {
+            // 中央阵列上空重点打光，强化视觉中心
+            setLightIfAir(level, 0, 71, 0, accentLight);
+            setLightIfAir(level, 0, 68, 4, softLight);
+            setLightIfAir(level, 0, 68, -4, softLight);
+        }
+    }
+
+    private static void setLightIfAir(ServerLevel level, int x, int y, int z, BlockState light) {
+        BlockPos pos = new BlockPos(x, y, z);
+        if (level.getBlockState(pos).isAir()) {
+            level.setBlock(pos, light, Block.UPDATE_CLIENTS);
+        }
+    }
+
+    // ================================================================ 方块小工具
+
+    private static Direction directionOf(int facingOrdinal) {
+        return switch (facingOrdinal & 3) {
+            case 0 -> Direction.NORTH;
+            case 1 -> Direction.EAST;
+            case 2 -> Direction.SOUTH;
+            default -> Direction.WEST;
+        };
+    }
+
+    private static void set(ServerLevel level, int x, int y, int z, Block block) {
+        Block mapped = TaleMaterials.replacement(block);
+        level.setBlock(new BlockPos(x, y, z), mapped.defaultBlockState(), Block.UPDATE_CLIENTS);
+    }
+
+    private static void setRaw(ServerLevel level, int x, int y, int z, BlockState state) {
+        level.setBlock(new BlockPos(x, y, z), state, Block.UPDATE_CLIENTS);
+    }
+
+    private static void setStair(ServerLevel level, int x, int y, int z,
+                                 Direction facing, Half half, Block stairBlock) {
+        Block mapped = TaleMaterials.replacement(stairBlock);
+        BlockState state = mapped.defaultBlockState();
+        if (state.hasProperty(StairBlock.FACING)) {
+            state = state.setValue(StairBlock.FACING, facing);
+        }
+        if (state.hasProperty(StairBlock.HALF)) {
+            state = state.setValue(StairBlock.HALF, half);
+        }
+        level.setBlock(new BlockPos(x, y, z), state, Block.UPDATE_CLIENTS);
+    }
+}
