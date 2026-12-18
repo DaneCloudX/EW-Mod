@@ -45,6 +45,8 @@ public final class HumanoidRenderer
     private static final Identifier ERODER = texture("trial_eroder");
     private static final Identifier HOLLOW = texture("trial_hollow");
     private static final Identifier SUFFERER = texture("trial_sufferer");
+    private static final Identifier BREAKER = texture("trial_breaker");
+    private static final Identifier SCAVENGER = texture("trial_scavenger");
 
     public HumanoidRenderer(EntityRendererProvider.Context context) {
         super(context, new HumanoidModel(context.bakeLayer(HumanoidModel.LAYER_LOCATION)), 0.52F);
@@ -114,6 +116,8 @@ public final class HumanoidRenderer
             case M6_ERODER -> ERODER;
             case M6_HOLLOW -> HOLLOW;
             case M9_SUFFERER -> SUFFERER;
+            case M10_BREAKER -> BREAKER;
+            case M11_SCAVENGER -> SCAVENGER;
             default -> RELC;
         };
     }

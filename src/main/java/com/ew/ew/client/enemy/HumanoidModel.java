@@ -250,6 +250,57 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
                 this.rightLeg.xRot = legSwing * 0.72F;
                 this.leftLeg.xRot = -legSwing * 0.72F;
             }
+            case BREAKER_STOMP -> {
+                // S29 M10 崩解者：重装宽步踏行，双肩沉稳前倾，右手低持巨斧待砸。
+                float stomp = Mth.sin(state.walkAnimationPos * 0.65F);
+                poseTorso(0.16F, 0.06F * stomp);
+                this.rightArm.xRot = -0.35F + 0.22F * legSwing;
+                this.rightArm.zRot = 0.20F;
+                this.leftArm.xRot = -0.25F - 0.30F * legSwing;
+                this.leftArm.zRot = -0.22F;
+                this.rightLeg.xRot = legSwing * 0.85F;
+                this.leftLeg.xRot = -legSwing * 0.85F;
+                this.rightLeg.zRot = 0.12F;
+                this.leftLeg.zRot = -0.12F;
+            }
+            case BREAKER_SLAM -> {
+                // S29 M10 22t 破拆重砸：前 15t 双手高举巨斧过顶后仰蓄势，后 7t 全身压重心猛烈砸地！
+                float p = Mth.clamp(state.poseAge / Math.max(1.0F, (float) state.windupTicks), 0.0F, 1.0F);
+                float lift = smooth(p / 0.68F);
+                float slam = smooth((p - 0.68F) / 0.32F);
+                poseTorso(-0.26F * lift + 0.72F * slam, 0.18F * lift - 0.22F * slam);
+                this.head.xRot -= 0.15F * slam;
+                this.rightArm.xRot = -0.45F - 2.45F * lift + 2.85F * slam;
+                this.rightArm.yRot = -0.22F * lift;
+                this.rightArm.zRot = 0.24F * lift - 0.12F * slam;
+                this.leftArm.xRot = -0.40F - 2.35F * lift + 2.75F * slam;
+                this.leftArm.yRot = 0.26F * lift;
+                this.leftArm.zRot = -0.24F * lift + 0.12F * slam;
+                this.rightLeg.zRot = 0.18F;
+                this.leftLeg.zRot = -0.18F;
+            }
+            case SCAVENGER_SPRINT -> {
+                // S29 M11 拾取者：低伏前倾高速冲向临时资源点，双臂大幅向后摆动。
+                poseTorso(0.42F, 0.08F * Mth.sin(t * 0.55F));
+                this.head.xRot -= 0.28F;
+                this.rightArm.xRot = 0.72F + 0.26F * legSwing;
+                this.rightArm.zRot = 0.22F;
+                this.leftArm.xRot = 0.55F - 0.55F * legSwing;
+                this.leftArm.zRot = -0.22F;
+                this.rightLeg.xRot = legSwing * 1.35F;
+                this.leftLeg.xRot = -legSwing * 1.35F;
+            }
+            case SCAVENGER_STRIKE -> {
+                // S29 M11 10t 灵巧突刺斩：前 6t 压身侧蓄，后 4t 敏捷斜斩。
+                float p = Mth.clamp(state.poseAge / Math.max(1.0F, (float) state.windupTicks), 0.0F, 1.0F);
+                float wind = smooth(p / 0.60F);
+                float cut = smooth((p - 0.60F) / 0.40F);
+                poseTorso(0.28F, 0.45F * wind - 0.92F * cut);
+                this.rightArm.xRot = -0.45F - 1.35F * wind + 1.85F * cut;
+                this.rightArm.yRot = 0.40F * wind - 1.10F * cut;
+                this.leftArm.xRot = 0.35F - 0.65F * cut;
+                this.leftArm.zRot = -0.20F;
+            }
             default -> {
                 // IDLE：自然站立 / 行走。
                 this.rightArm.xRot = 0.04F * Mth.sin(t * 0.09F);

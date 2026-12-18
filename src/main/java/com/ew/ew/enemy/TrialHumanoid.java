@@ -6,6 +6,7 @@ import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.entity.SpellBolt;
 import com.ew.ew.system.EWSounds;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
@@ -115,6 +116,8 @@ public class TrialHumanoid extends Monster {
     public static final int FLAG_SLASH_WINDUP = 1 << 4;
     /** S27：M13 长剑监察体正面举剑格挡中（正面 120° 内防御 80%，仅受 20% 伤害）。 */
     public static final int FLAG_GUARDING = 1 << 5;
+    /** S29：M11 拾取者已吃掉临时资源，处于 200t 限时抢夺强化。 */
+    public static final int FLAG_SCAVENGER_BUFFED = 1 << 6;
 
     private static final double AGGRO_RANGE = 24.0D;
     private static final String DEBUG_TAG = "ew_debug_enemy";
@@ -126,6 +129,9 @@ public class TrialHumanoid extends Monster {
     public static final double WARDEN_GUARD_HALF_ANGLE_DEG = 120.0D;
     /** M13 正面格挡后的物理伤害倍率（防御 80% = 仅承受 20% 伤害）。 */
     public static final float WARDEN_GUARD_DAMAGE_MULTIPLIER = 0.20F;
+    public static final int SCAVENGER_BUFF_TICKS = 200;
+    public static final float SCAVENGER_BUFF_DAMAGE_MULT = 1.35F;
+    public static final double SCAVENGER_BUFF_SPEED_MULT = 1.25D;
 
     // ------------------------------------------------------------ 服务端状态
 
@@ -150,6 +156,13 @@ public class TrialHumanoid extends Monster {
     private long lastSupportManaTick = Long.MIN_VALUE;
     /** S28：M9 受难者供能去重；与 M5 的 1.5 MP/t 通道分开，互不吞掉。 */
     private long lastSuffererManaTick = Long.MIN_VALUE;
+    /** S29：M11 的限时强化 / 资源目标与回调；均只存在于服务端内存。 */
+    private int scavengerBuffTicks;
+    private boolean scavengerBuffed;
+    private BlockPos scavengerCacheTarget;
+    private BiConsumer<TrialHumanoid, Vec3> breakerSlamHandler;
+    private BiConsumer<TrialHumanoid, BlockPos> scavengerConsumeHandler;
+    private BiConsumer<ServerPlayer, TrialHumanoid> scavengerDoubleLootHandler;
 
     public TrialHumanoid(EntityType<? extends TrialHumanoid> type, Level level) {
         super(type, level);
@@ -294,6 +307,30 @@ public class TrialHumanoid extends Monster {
         return (getFlags() & FLAG_GUARDING) != 0;
     }
 
+    public boolean isScavengerBuffed() {
+        return (getFlags() & FLAG_SCAVENGER_BUFFED) != 0;
+    }
+
+    public int getScavengerBuffTicks() {
+        return this.scavengerBuffTicks;
+    }
+
+    /**
+     * S29 COUNTER_MELEE 构筑的“破绽期”判定：前摇预警 / 短斩预警 / 攻击冷却硬直，
+     * 或明确处于这些动作姿态时都视为可反击窗口。
+     */
+    public boolean isPunishable() {
+        if (this.isTelegraphing() || this.isSlashWindup() || this.brain.attackCooldown() > 0) {
+            return true;
+        }
+        return switch (this.brain.pose()) {
+            case HEAVY_WINDUP, HEAVY_SLAM, OPPORTUNIST_SWEEP, ARCHER_AIM,
+                    ARCHER_AIM_UPRIGHT, WARDEN_SLASH, STRIKER_SIDESTEP, STRIKER_FLURRY,
+                    ERODER_SLASH, HOLLOW_CLEAVE, BREAKER_SLAM, SCAVENGER_STRIKE -> true;
+            default -> false;
+        };
+    }
+
     public boolean isCastingPose() {
         return getCombatPose().isCast();
     }
@@ -353,6 +390,7 @@ public class TrialHumanoid extends Monster {
             case M2_HEAVY -> 0.85D;
             case M2_OPPORTUNIST -> 0.45D;
             case M1_FERAL -> 0.20D;
+            case M10_BREAKER -> 0.75D;
             default -> 0.0D;
         };
     }
@@ -392,6 +430,85 @@ public class TrialHumanoid extends Monster {
     /** RoomRuntime 用它接收被动人形被玩家误伤的通知（由房间统一扣理智 / 激怒）。 */
     public void setPassiveHarmedHandler(BiConsumer<ServerPlayer, TrialHumanoid> handler) {
         this.passiveHarmedHandler = handler;
+    }
+
+    // ---- S29 M10 破拆 / M11 抢夺回调
+
+    public void setBreakerSlamHandler(BiConsumer<TrialHumanoid, Vec3> handler) {
+        this.breakerSlamHandler = handler;
+    }
+
+    /** RoomRuntime 绑定的白名单落点回调（不是直接改方块的入口）。 */
+    public void notifyBreakerSlam(Vec3 impactPos) {
+        if (this.breakerSlamHandler != null && impactPos != null) {
+            this.breakerSlamHandler.accept(this, impactPos);
+        }
+    }
+
+    public void setScavengerCacheTarget(BlockPos pos) {
+        this.scavengerCacheTarget = pos == null ? null : pos.immutable();
+    }
+
+    public BlockPos getScavengerCacheTarget() {
+        return this.scavengerCacheTarget;
+    }
+
+    public void setScavengerConsumeHandler(BiConsumer<TrialHumanoid, BlockPos> handler) {
+        this.scavengerConsumeHandler = handler;
+    }
+
+    public void notifyScavengerConsume(BlockPos cachePos) {
+        if (this.scavengerConsumeHandler != null && cachePos != null) {
+            this.scavengerConsumeHandler.accept(this, cachePos);
+        }
+    }
+
+    public void setScavengerDoubleLootHandler(BiConsumer<ServerPlayer, TrialHumanoid> handler) {
+        this.scavengerDoubleLootHandler = handler;
+    }
+
+    /**
+     * M11 吃掉临时资源后的 10 秒限时强化：同步 FLAG_SCAVENGER_BUFFED、移速 ×1.25、
+     * 两个强化音；重复调用刷新到满 200t 而不叠乘速度。
+     */
+    public void grantScavengerBuff() {
+        this.scavengerBuffTicks = SCAVENGER_BUFF_TICKS;
+        this.scavengerBuffed = true;
+        setScavengerFlag(true);
+        AttributeInstance speed = this.getAttribute(Attributes.MOVEMENT_SPEED);
+        if (speed != null) {
+            speed.setBaseValue(EnemyProfile.of(getKind()).moveSpeed() * SCAVENGER_BUFF_SPEED_MULT);
+        }
+        this.enemySound(SoundEvents.AMETHYST_CLUSTER_BREAK, 0.85F, 1.25F);
+        this.enemySound(SoundEvents.PLAYER_LEVELUP, 0.55F, 1.45F);
+    }
+
+    private void setScavengerFlag(boolean active) {
+        int flags = getFlags();
+        if (active) {
+            flags |= FLAG_SCAVENGER_BUFFED;
+        } else {
+            flags &= ~FLAG_SCAVENGER_BUFFED;
+        }
+        this.entityData.set(DATA_FLAGS, (byte) flags);
+    }
+
+    /** 每 tick 在主 AI 前递减强化；归零后自动清 flag 并恢复 profile 原始移速。 */
+    private void tickScavengerBuff() {
+        if (this.scavengerBuffTicks <= 0) {
+            return;
+        }
+        this.scavengerBuffTicks--;
+        if (this.scavengerBuffTicks > 0) {
+            return;
+        }
+        this.scavengerBuffTicks = 0;
+        this.scavengerBuffed = false;
+        setScavengerFlag(false);
+        AttributeInstance speed = this.getAttribute(Attributes.MOVEMENT_SPEED);
+        if (speed != null) {
+            speed.setBaseValue(EnemyProfile.of(getKind()).moveSpeed());
+        }
     }
 
     // ------------------------------------------------------------ 种类切换
@@ -447,12 +564,20 @@ public class TrialHumanoid extends Monster {
         }
         AttributeInstance scale = this.getAttribute(Attributes.SCALE);
         if (scale != null) {
-            scale.setBaseValue(kind.isRelcAutomaton() ? 1.22D : 1.0D);
+            scale.setBaseValue(kind == EnemyKind.M10_BREAKER ? 1.26D
+                    : (kind.isRelcAutomaton() ? 1.22D : 1.0D));
         }
         this.hyperArmor = false;
         this.telegraphing = false;
         this.slashWindup = false;
         this.guarding = false;
+        this.scavengerBuffTicks = 0;
+        this.scavengerBuffed = false;
+        setScavengerFlag(false);
+        this.scavengerCacheTarget = null;
+        this.breakerSlamHandler = null;
+        this.scavengerConsumeHandler = null;
+        this.scavengerDoubleLootHandler = null;
         refreshKnockbackResistance();
         this.setItemSlot(EquipmentSlot.MAINHAND, weaponFor(kind));
         this.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
@@ -491,6 +616,8 @@ public class TrialHumanoid extends Monster {
             case PASSIVE_PATIENT -> ItemStack.EMPTY;
             case M6_ERODER, M6_HOLLOW -> new ItemStack(Items.IRON_HOE);
             case M9_SUFFERER -> ItemStack.EMPTY;
+            case M10_BREAKER -> new ItemStack(Items.NETHERITE_AXE);
+            case M11_SCAVENGER -> new ItemStack(Items.GOLDEN_SWORD);
             default -> new ItemStack(Items.IRON_SWORD);
         };
     }
@@ -640,6 +767,7 @@ public class TrialHumanoid extends Monster {
 
     @Override
     protected void customServerAiStep(ServerLevel level) {
+        tickScavengerBuff();
         super.customServerAiStep(level);
         this.brain.tick();
         retarget(level);
@@ -813,6 +941,11 @@ public class TrialHumanoid extends Monster {
                     && target.isAlive() && !target.isMutated()) {
                 target.applySuffererBacklash();
             }
+        } else if (!this.level().isClientSide() && this.getKind() == EnemyKind.M11_SCAVENGER
+                && this.isScavengerBuffed()
+                && source.getEntity() instanceof ServerPlayer killer
+                && this.scavengerDoubleLootHandler != null) {
+            this.scavengerDoubleLootHandler.accept(killer, this);
         }
         super.die(source);
     }
@@ -1090,6 +1223,9 @@ public class TrialHumanoid extends Monster {
         }
         if (this.guarding) {
             flags |= FLAG_GUARDING;
+        }
+        if (this.scavengerBuffed) {
+            flags |= FLAG_SCAVENGER_BUFFED;
         }
         this.entityData.set(DATA_FLAGS, (byte) flags);
         LivingEntity target = this.getTarget();

@@ -89,6 +89,7 @@ public final class RoomDeviceRenderer {
                 case R5_PRAYER_ALTAR -> drawPrayerAltar(quadVc, pose, cam, d, continuousTick, seconds, false);
                 case R5_INNER_BASIN -> drawInnerBasin(quadVc, pose, cam, d, continuousTick, false);
                 case EVENT_OPTION -> drawEventOption(quadVc, pose, cam, d, continuousTick, seconds, false);
+                case R4_TEMP_CACHE -> drawTempCache(quadVc, pose, cam, d, continuousTick, seconds, false);
                 default -> {
                 }
             }
@@ -114,6 +115,8 @@ public final class RoomDeviceRenderer {
                 case R5_PRAYER_ALTAR -> drawPrayerAltar(lineVc, pose, cam, d, continuousTick, seconds, true);
                 case R5_INNER_BASIN -> drawInnerBasin(lineVc, pose, cam, d, continuousTick, true);
                 case EVENT_OPTION -> drawEventOption(lineVc, pose, cam, d, continuousTick, seconds, true);
+                case R4_BREAKABLE -> drawBreakableCue(lineVc, pose, cam, d, seconds);
+                case R4_TEMP_CACHE -> drawTempCache(lineVc, pose, cam, d, continuousTick, seconds, true);
             }
         }
         // S28 R5 内外环地面清晰界环（存在未中断祭坛时显示；玩家踏出外环即轻脉动淡紫提示进内环）。
@@ -333,6 +336,98 @@ public final class RoomDeviceRenderer {
         drawHorizontalRing(vc, pose.last(), RoomPlan.R5_INNER_RADIUS, outside ? 0.065D : 0.036D,
                 rgb, pulse, 64);
         pose.popPose();
+    }
+
+    // ================================================================ S29 R4 白名单脆弱结构 & 临时资源箱
+
+    /** 预设可破坏脆弱结构：完好时在朝向面浮现琥珀黄结构裂纹与破拆菱标，清晰引导玩家诱使 M10 砸穿。 */
+    private static void drawBreakableCue(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                         DeviceView d, double seconds) {
+        if (d.state() != DeviceState.STRUCTURE_INTACT) {
+            return;
+        }
+        int fx = facingX(d.facingOrdinal());
+        int fz = facingZ(d.facingOrdinal());
+        float pulse = 0.62F + 0.30F * (float) Math.sin(seconds * 3.2D + d.id());
+        pose.pushPose();
+        pose.translate(d.x() + 0.5D + fx * 0.56D - cam.x,
+                d.y() + 1.55D - cam.y,
+                d.z() + 0.5D + fz * 0.56D - cam.z);
+        pose.mulPose(Axis.YP.rotation((float) Math.atan2(fx, fz)));
+        pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+        PoseStack.Pose mat = pose.last();
+        int amber = RuneGeometry.color(0xFFC857, pulse);
+        int bright = RuneGeometry.color(0xFFF0B3, pulse);
+        // 工业破拆菱形警示框（宽 1.6 × 高 1.6）+ 两条断裂锯齿纹
+        RuneGeometry.quad(vc, mat, -0.78D, -0.82D, 0.78D, -0.82D, 0.78D, -0.76D, -0.78D, -0.76D, amber);
+        RuneGeometry.quad(vc, mat, -0.78D, 0.76D, 0.78D, 0.76D, 0.78D, 0.82D, -0.78D, 0.82D, amber);
+        RuneGeometry.quad(vc, mat, -0.82D, -0.78D, -0.76D, -0.78D, -0.76D, 0.78D, -0.82D, 0.78D, amber);
+        RuneGeometry.quad(vc, mat, 0.76D, -0.78D, 0.82D, -0.78D, 0.82D, 0.78D, 0.76D, 0.78D, amber);
+        // 内部对角断裂斜线（直观表达「可破拆脆弱点」）
+        RuneGeometry.quad(vc, mat, -0.42D, -0.45D, -0.35D, -0.45D, 0.42D, 0.45D, 0.35D, 0.45D, bright);
+        RuneGeometry.quad(vc, mat, 0.35D, -0.45D, 0.42D, -0.45D, -0.35D, 0.45D, -0.42D, 0.45D, bright);
+        pose.popPose();
+    }
+
+    /** 临时资源点：AVAILABLE 浮现金青跃动晶核；SEALED 呈暗青封存框；被抢夺或拾取后沉静熄灭。 */
+    private static void drawTempCache(VertexConsumer vc, PoseStack pose, Vec3 cam, DeviceView d,
+                                      double tick, double seconds, boolean edges) {
+        boolean avail = d.state() == DeviceState.CACHE_AVAILABLE;
+        boolean sealed = d.state() == DeviceState.CACHE_SEALED;
+        boolean stolen = d.state() == DeviceState.CACHE_CONSUMED_BY_MOB;
+        if (!avail && !sealed) {
+            if (edges) {
+                pose.pushPose();
+                pose.translate(d.x() + 0.5D - cam.x, d.y() + 1.08D - cam.y, d.z() + 0.5D - cam.z);
+                drawHorizontalRing(vc, pose.last(), 0.28D, 0.012D, stolen ? 0xA86B24 : 0x566470, 0.38F, 18);
+                pose.popPose();
+            }
+            return;
+        }
+        int mainRgb = avail ? 0xFFD966 : 0x6D8AA0;
+        int rimRgb = avail ? 0x73ECF3 : 0x8FA9BD;
+        double bob = avail ? Math.sin(tick * 0.12D + d.id()) * 0.08D : 0.0D;
+
+        if (edges) {
+            pose.pushPose();
+            pose.translate(d.x() + 0.5D - cam.x, d.y() + 1.15D - cam.y, d.z() + 0.5D - cam.z);
+            double spin = seconds * (avail ? 2.2D : 0.45D);
+            for (int i = 0; i < 3; i++) {
+                double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+                drawHorizontalArc(vc, pose.last(), a0, a0 + 1.30D, 0.42D, 0.46D, 10, rimRgb, avail ? 0.90F : 0.45F);
+            }
+            pose.popPose();
+
+            pose.pushPose();
+            pose.translate(-cam.x, -cam.y, -cam.z);
+            PoseStack.Pose wMat = pose.last();
+            double cx = d.x() + 0.5D;
+            double cy = d.y() + 1.56D + bob;
+            double cz = d.z() + 0.5D;
+            double r = avail ? 0.24D : 0.18D;
+            double h = avail ? 0.34D : 0.24D;
+            for (int i = 0; i < 4; i++) {
+                double a = spin + i * Math.PI * 0.5D;
+                double b = a + Math.PI * 0.5D;
+                double ax = cx + Math.cos(a) * r, az = cz + Math.sin(a) * r;
+                double bx = cx + Math.cos(b) * r, bz = cz + Math.sin(b) * r;
+                drawRibbon(vc, wMat, cam, ax, cy, az, cx, cy + h, cz, 0.018D, mainRgb, avail ? 0.92D : 0.48D);
+                drawRibbon(vc, wMat, cam, ax, cy, az, cx, cy - h, cz, 0.018D, rimRgb, avail ? 0.80D : 0.40D);
+                drawRibbon(vc, wMat, cam, ax, cy, az, bx, cy, bz, 0.016D, mainRgb, avail ? 0.84D : 0.42D);
+            }
+            pose.popPose();
+        } else {
+            pose.pushPose();
+            pose.translate(d.x() + 0.5D - cam.x, d.y() + 1.56D + bob - cam.y, d.z() + 0.5D - cam.z);
+            pose.mulPose(Axis.YP.rotation((float) (seconds * (avail ? 2.2D : 0.45D))));
+            PoseStack.Pose cMat = pose.last();
+            float a = avail ? 0.36F : 0.18F;
+            debugQuad3D(vc, cMat, -0.20D, 0.0D, 0.0D, 0.0D, 0.28D, 0.0D,
+                    0.20D, 0.0D, 0.0D, 0.0D, -0.28D, 0.0D, mainRgb, a);
+            debugQuad3D(vc, cMat, 0.0D, 0.0D, -0.20D, 0.0D, 0.28D, 0.0D,
+                    0.0D, 0.0D, 0.20D, 0.0D, -0.28D, 0.0D, mainRgb, a);
+            pose.popPose();
+        }
     }
 
     private static double distSqTo(Vec3 cam, DeviceView d) {

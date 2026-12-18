@@ -83,6 +83,10 @@ public final class DeviceInteractionHud implements GuiLayer {
         int totalRecords = 0;
         int altarsDisrupted = 0;
         int totalAltars = 0;
+        int brokenStructures = 0;
+        int totalBreakables = 0;
+        int cachesTaken = 0;
+        int totalCaches = 0;
         int disabledNow = 0;
         DeviceView channeling = null;
         RunEventState.EventKind activeEvent = null;
@@ -106,6 +110,12 @@ public final class DeviceInteractionHud implements GuiLayer {
                 }
             } else if (d.type() == DeviceType.EVENT_OPTION && activeEvent == null) {
                 activeEvent = RunEventState.EventKind.byOrdinal(RoomDevices.decodeEventOrdinal(d.visualFlags()));
+            } else if (d.type() == DeviceType.R4_BREAKABLE) {
+                totalBreakables++;
+                if (d.state() == DeviceState.STRUCTURE_BROKEN) brokenStructures++;
+            } else if (d.type() == DeviceType.R4_TEMP_CACHE) {
+                totalCaches++;
+                if (d.state() == DeviceState.CACHE_COLLECTED) cachesTaken++;
             }
         }
         int counterDone = totalAltars > 0 ? altarsDisrupted : records;
@@ -119,6 +129,12 @@ public final class DeviceInteractionHud implements GuiLayer {
             g.text(font, count, g.guiWidth() - font.width(count) - 9, 9,
                     flash ? 0xFFFFFFFF : 0xDDB6E7ED, true);
             lastRecords = counterDone;
+        } else if (totalBreakables > 0 || totalCaches > 0) {
+            String summary = "◇ 破拆 " + brokenStructures + "/" + totalBreakables
+                    + " · 资源 " + cachesTaken + "/" + totalCaches;
+            g.text(font, summary, g.guiWidth() - font.width(summary) - 9, 9, 0xE6FFE082, true);
+            lastRecords = -1;
+            recordFlashUntil = 0;
         } else {
             lastRecords = -1;
             recordFlashUntil = 0;
@@ -191,6 +207,26 @@ public final class DeviceInteractionHud implements GuiLayer {
                 }
             }
             case EVENT_OPTION -> renderEventOptionPrompt(g, font, cx, cy + 22, aimed);
+            case R4_BREAKABLE -> {
+                if (aimed.state() == DeviceState.STRUCTURE_INTACT) {
+                    String tip = "◇ 脆弱结构 · 诱导崩解者砸穿";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xF0FFC857, true);
+                }
+            }
+            case R4_TEMP_CACHE -> {
+                String tip = switch (aimed.state()) {
+                    case CACHE_AVAILABLE -> "◇ [右键] 抢占临时资源 (+20 精神 / +4 生命 / +1 流派)";
+                    case CACHE_SEALED -> "× 封存中 · 砸开脆弱隔墙解锁";
+                    case CACHE_CONSUMED_BY_MOB -> "× 已被拾取者吞噬 · 击杀夺双倍奖励";
+                    default -> "✓ 已拾取";
+                };
+                int col = switch (aimed.state()) {
+                    case CACHE_AVAILABLE -> 0xF0FFE082;
+                    case CACHE_CONSUMED_BY_MOB -> 0xE6FFAE52;
+                    default -> 0xAA8896A6;
+                };
+                g.text(font, tip, cx - font.width(tip) / 2, cy + 22, col, true);
+            }
         }
     }
 
@@ -344,6 +380,8 @@ public final class DeviceInteractionHud implements GuiLayer {
             case R5_PRAYER_ALTAR -> d.state() == DeviceState.ACTIVE;
             case R5_INNER_BASIN -> d.state() == DeviceState.BASIN_READY;
             case EVENT_OPTION -> d.state() == DeviceState.EVENT_AVAILABLE;
+            case R4_TEMP_CACHE -> d.state() == DeviceState.CACHE_AVAILABLE;
+            case R4_BREAKABLE -> false;
         };
     }
 }

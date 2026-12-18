@@ -7,6 +7,7 @@ import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.player.PlayerStats;
 import com.ew.ew.registry.EWEntities;
 import com.ew.ew.trial.RunEventState;
+import com.ew.ew.trial.RunBuildState;
 import com.ew.ew.trial.TrialRun;
 import com.ew.ew.trial.Trials;
 import com.ew.ew.trial.room.RoomBuilder;
@@ -62,6 +63,8 @@ public final class TrialDebug {
     private static UUID debugOwnerId;
     /** S28：调试房之间保留的跨房事件状态；清场 / 显式 clear 才清理。 */
     private static final RunEventState debugEventState = new RunEventState();
+    /** S29：调试房之间保留的四流派构筑（/ew debug build ... 调整，clear 指令显式清零）。 */
+    private static final RunBuildState debugBuildState = new RunBuildState();
 
     private TrialDebug() {
     }
@@ -88,6 +91,9 @@ public final class TrialDebug {
                 .then(Commands.literal("pair8").executes(ctx ->
                         pair(ctx, EnemyKind.M9_SUFFERER, EnemyKind.M4_OVERDRAFT,
                                 "受难者 + 透支施法体", 6.0D)))
+                .then(Commands.literal("pair9").executes(ctx ->
+                        pair(ctx, EnemyKind.M10_BREAKER, EnemyKind.M11_SCAVENGER,
+                                "崩解者 + 拾取者", 6.0D)))
                 .then(Commands.literal("ward").executes(ctx ->
                         pair(ctx, EnemyKind.PASSIVE_PATIENT, EnemyKind.M1_DISGUISED,
                                 "静默病患 + 伪装清醒体", 8.0D)))
@@ -124,6 +130,11 @@ public final class TrialDebug {
                         .then(Commands.argument("seed", LongArgumentType.longArg())
                                 .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R5_PRAYER_HALL,
                                         LongArgumentType.getLong(ctx, "seed")))))
+                .then(Commands.literal("r4")
+                        .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R4_FREIGHT_SHAFT))
+                        .then(Commands.argument("seed", LongArgumentType.longArg())
+                                .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R4_FREIGHT_SHAFT,
+                                        LongArgumentType.getLong(ctx, "seed")))))
                 .then(Commands.literal("clear").executes(TrialDebug::clearRoom));
     }
 
@@ -140,11 +151,50 @@ public final class TrialDebug {
                         .executes(TrialDebug::startEventRoom));
     }
 
+    /** S29：/ew debug build <melee|spell|sanity|sustain|status|clear>。 */
+    public static LiteralArgumentBuilder<CommandSourceStack> buildNode() {
+        return Commands.literal("build")
+                .then(Commands.literal("melee")
+                        .executes(ctx -> addBuildRank(ctx, RunBuildState.Archetype.COUNTER_MELEE)))
+                .then(Commands.literal("spell")
+                        .executes(ctx -> addBuildRank(ctx, RunBuildState.Archetype.SPELL_CYCLE)))
+                .then(Commands.literal("sanity")
+                        .executes(ctx -> addBuildRank(ctx, RunBuildState.Archetype.LOW_SANITY)))
+                .then(Commands.literal("sustain")
+                        .executes(ctx -> addBuildRank(ctx, RunBuildState.Archetype.SUSTAIN_GUARD)))
+                .then(Commands.literal("status").executes(ctx -> buildStatus(ctx)))
+                .then(Commands.literal("clear").executes(ctx -> clearBuild(ctx)));
+    }
+
+    private static int addBuildRank(CommandContext<CommandSourceStack> ctx,
+                                    RunBuildState.Archetype archetype) {
+        int rank = debugBuildState.addRank(archetype);
+        ctx.getSource().sendSuccess(() -> Component.literal(
+                "调试构筑 · " + archetype.title() + " Lv." + rank + " · "
+                        + debugBuildState.summary()), false);
+        return rank;
+    }
+
+    private static int buildStatus(CommandContext<CommandSourceStack> ctx) {
+        ctx.getSource().sendSuccess(() -> Component.literal(
+                "调试构筑 · 总计 " + debugBuildState.totalRanks() + " 级 · "
+                        + debugBuildState.summary()), false);
+        return debugBuildState.totalRanks();
+    }
+
+    private static int clearBuild(CommandContext<CommandSourceStack> ctx) {
+        debugBuildState.reset();
+        ctx.getSource().sendSuccess(() -> Component.literal("调试构筑已清空 · "
+                + debugBuildState.summary()), false);
+        return 1;
+    }
+
     private static int startRoom(CommandContext<CommandSourceStack> ctx, RoomPlan.RoomKind kind)
             throws CommandSyntaxException {
         long seed = switch (kind) {
             case R3_SILENT_WARD -> RoomPlan.r3DebugSeed();
             case R5_PRAYER_HALL -> RoomPlan.r5DebugSeed();
+            case R4_FREIGHT_SHAFT -> RoomPlan.r4DebugSeed();
             default -> ctx.getSource().getPlayerOrException().getRandom().nextLong();
         };
         return startRoom(ctx, kind, seed);
@@ -171,15 +221,20 @@ public final class TrialDebug {
             case R2_POWER -> TrialRun.Room.VAULT;
             case R3_SILENT_WARD -> TrialRun.Room.INFIRMARY;
             case R5_PRAYER_HALL -> TrialRun.Room.NEST;
+            case R4_FREIGHT_SHAFT -> TrialRun.Room.VAULT;
             default -> throw new IllegalArgumentException("No debug trial site for room kind " + kind);
         };
-        RoomPlan.Spec spec = new RoomPlan.Spec(site, seed);
+        RoomPlan.Spec spec = kind == RoomPlan.RoomKind.R4_FREIGHT_SHAFT
+                ? RoomPlan.freightSpec(seed) : new RoomPlan.Spec(site, seed);
         RoomRuntime room = RoomRuntime.create(level, spec, player);
         room.setAllowPostClearInteract(true);
         room.setEventState(debugEventState);
+        room.setBuildState(debugBuildState);
         debugEventState.activateForNextCombat();
         if (kind == RoomPlan.RoomKind.R5_PRAYER_HALL) {
             room.setActProgress01(0.75D);
+        } else if (kind == RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            room.setActProgress01(0.5D);
         }
         // Keep the arena chunks loaded while the player changes dimension.
         level.getChunkSource().addTicketWithRadius(net.minecraft.server.level.TicketType.ENDER_PEARL,
@@ -228,6 +283,7 @@ public final class TrialDebug {
         debugEventState.startEvent(kind);
         RoomRuntime room = RoomRuntime.createEvent(level, seed, player, kind, debugEventState);
         room.setAllowPostClearInteract(true);
+        room.setBuildState(debugBuildState);
         level.getChunkSource().addTicketWithRadius(net.minecraft.server.level.TicketType.ENDER_PEARL,
                 new net.minecraft.world.level.ChunkPos(0, 0), 3);
         RoomBuilder.buildRoom(level, RoomPlan.eventSpec(seed), room.devices().views());
@@ -280,7 +336,8 @@ public final class TrialDebug {
             return;
         }
         if (room.level().getGameTime() % 20L == 0L) {
-            double regen = debugEventState.extraManaRegenPerSecond();
+            double regen = debugEventState.extraManaRegenPerSecond()
+                    + debugBuildState.extraManaRegenPerSecond();
             ServerPlayer owner = debugOwner(room.level());
             if (owner != null && regen > 0.0D) {
                 PlayerStats.addMana(owner, regen);
@@ -292,6 +349,16 @@ public final class TrialDebug {
             ServerPlayer owner = debugOwner(room.level());
             if (owner != null && eventClearMana > 0.0D) {
                 PlayerStats.addMana(owner, eventClearMana);
+            }
+            if (owner != null) {
+                float buildHeal = debugBuildState.clearBonusHealth();
+                if (buildHeal > 0.0F) {
+                    owner.heal(buildHeal);
+                }
+                double buildSanity = debugBuildState.clearBonusSanity();
+                if (buildSanity > 0.0D) {
+                    PlayerStats.addSanity(owner, buildSanity);
+                }
             }
             notifyOwner(room, "调试房间通关");
         } else if (outcome == RoomRuntime.Outcome.FAILED) {
@@ -328,7 +395,8 @@ public final class TrialDebug {
         if (room == null || room.stopped() || player == null || !room.ownedBy(player)) {
             return 1.0D;
         }
-        return debugEventState.incomingDamageMultiplier();
+        return debugEventState.incomingDamageMultiplier()
+                * debugBuildState.incomingDamageMultiplier();
     }
 
     public static double debugOutgoingDamageMultiplier(ServerPlayer player,
@@ -339,7 +407,27 @@ public final class TrialDebug {
                 || !room.ownedBy(player) || !room.ownsMob(target)) {
             return 1.0D;
         }
-        return debugEventState.outgoingDamageMultiplier(spell);
+        double sanityRatio = PlayerStats.sanity(player)
+                / Math.max(1.0E-9D, com.ew.ew.config.EWConfig.SANITY_MAX.get());
+        double multiplier = debugEventState.outgoingDamageMultiplier(spell)
+                * debugBuildState.lowSanityDamageMultiplier(sanityRatio);
+        if (!spell) {
+            boolean punishable = target instanceof TrialHumanoid humanoid
+                    && humanoid.isPunishable();
+            multiplier *= debugBuildState.meleeDamageMultiplier(punishable);
+        }
+        return multiplier;
+    }
+
+    /** 调试房法术命中敌怪时的 SPELL_CYCLE MP 返还（只读，不改实战数据）。 */
+    public static float debugSpellHitManaRefund(ServerPlayer player,
+                                                net.minecraft.world.entity.Entity target) {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped() || player == null || target == null
+                || !room.ownedBy(player) || !room.ownsMob(target)) {
+            return 0.0F;
+        }
+        return debugBuildState.spellHitManaRefund();
     }
 
     private static ServerPlayer debugOwner(ServerLevel level) {
@@ -385,6 +473,11 @@ public final class TrialDebug {
     /** 服务器停止 / 显式 clear 才清理跨房调试事件状态；重开房间本身不清 pending。 */
     public static void resetDebugEventState() {
         debugEventState.reset();
+    }
+
+    /** 服务器停止 / 显式 /ew debug build clear 才清理调试构筑。 */
+    public static void resetDebugBuildState() {
+        debugBuildState.reset();
     }
 
     private static void notifyOwner(RoomRuntime room, String message) {

@@ -46,6 +46,7 @@ public final class RoomBuilder {
             case R3_SILENT_WARD -> buildSilentWard(level);
             case R5_PRAYER_HALL -> buildPrayerHall(level);
             case EVENT_CHAMBER -> buildEventChamber(level);
+            case R4_FREIGHT_SHAFT -> buildFreightShaft(level);
             case LEGACY -> {
                 // LEGACY 的站点陈设由 Trials.layoutLegacy 接管；这里已搭好统一 31×31×15 科技外壳。
             }
@@ -75,6 +76,8 @@ public final class RoomBuilder {
             case R5_PRAYER_ALTAR -> refreshPrayerAltar(level, device);
             case R5_INNER_BASIN -> refreshInnerBasin(level, device);
             case EVENT_OPTION -> refreshEventOption(level, device);
+            case R4_BREAKABLE -> refreshBreakableStructure(level, device);
+            case R4_TEMP_CACHE -> refreshTempCache(level, device);
         }
     }
 
@@ -839,6 +842,126 @@ public final class RoomBuilder {
         }
     }
 
+    // ================================================================ R4 · 崩塌式运输井（三层垂直结构）
+
+    /**
+     * R4 崩塌式运输井：下层货井底（y=65）+ 中层东西检修栈道（y=68）+ 上层北侧货运龙门台（y=71），
+     * 两侧配备永久不可破坏宽楼梯保底通往三层与北出口；三处白名单脆弱结构可被 M10 砸穿开辟捷径与封存藏品。
+     */
+    private static void buildFreightShaft(ServerLevel level) {
+        // 1. 底层工业货运地坪与导轨（y=64）
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 14; z++) {
+                boolean rail = Math.abs(x) == 3 && z >= -11 && z <= 12;
+                boolean crossBay = (z == 1 && Math.abs(x) >= 4 && Math.abs(x) <= 11);
+                boolean loadingPad = Math.abs(x) <= 2 && z >= 1 && z <= 5;
+                Block floor;
+                if (rail) {
+                    floor = Blocks.WAXED_OXIDIZED_CUT_COPPER;
+                } else if (loadingPad || crossBay) {
+                    floor = Blocks.POLISHED_DEEPSLATE;
+                } else {
+                    floor = ((x + z) & 1) == 0 ? Blocks.DEEPSLATE_TILES : Blocks.DEEPSLATE_BRICKS;
+                }
+                set(level, x, 64, z, floor);
+            }
+        }
+
+        // 2. 东西两侧藏品货舱框架（x=±9..±11, z=-1..3，留铁栏观察窗透出封存资源，面向中轴的 x=±8 留给白名单脆弱隔墙）
+        for (int side : new int[]{-1, 1}) {
+            for (int kx = 9; kx <= 11; kx++) {
+                int x = side * kx;
+                // 货舱南北隔板（z=-1 与 z=3），y=66 装铁栏让玩家一眼看见封存箱并诱使 M10 破墙
+                for (int bz : new int[]{-1, 3}) {
+                    set(level, x, 65, bz, Blocks.POLISHED_DEEPSLATE);
+                    setRaw(level, x, 66, bz, Blocks.IRON_BARS.defaultBlockState());
+                    set(level, x, 67, bz, Blocks.POLISHED_DEEPSLATE);
+                }
+                // 货舱顶棚即中层检修栈道地板的一部分（y=67）
+                for (int z = 0; z <= 2; z++) {
+                    set(level, x, 67, z, Blocks.DEEPSLATE_BRICKS);
+                }
+            }
+        }
+
+        // 3. 东西两条永久不可破坏主楼梯（x=±12..±14）：
+        //    底层 y=65 → 中层 y=68（z=7,6,5），中层栈道（z=4..-4, y=67 地板），中层 → 上层 y=71（z=-5,-6,-7）
+        for (int side : new int[]{-1, 1}) {
+            for (int kx = 12; kx <= 14; kx++) {
+                int x = side * kx;
+                // 下段主梯（南向北升）
+                setStair(level, x, 65, 7, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+                set(level, x, 65, 6, Blocks.DEEPSLATE_BRICKS);
+                setStair(level, x, 66, 6, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+                set(level, x, 65, 5, Blocks.DEEPSLATE_BRICKS);
+                set(level, x, 66, 5, Blocks.DEEPSLATE_BRICKS);
+                setStair(level, x, 67, 5, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+
+                // 中层平台（z=4..-4, y=67 实心地板，脚踏 y=68）
+                for (int z = -4; z <= 4; z++) {
+                    set(level, x, 67, z, (z % 3 == 0)
+                            ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE);
+                }
+
+                // 上段主梯（中层 y=68 → 上层 y=71，z=-5,-6,-7）
+                setStair(level, x, 68, -5, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+                set(level, x, 68, -6, Blocks.DEEPSLATE_BRICKS);
+                setStair(level, x, 69, -6, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+                set(level, x, 68, -7, Blocks.DEEPSLATE_BRICKS);
+                set(level, x, 69, -7, Blocks.DEEPSLATE_BRICKS);
+                setStair(level, x, 70, -7, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            }
+            // 中层栈道延伸支耳（x=±9..±11, z=-4..-2 与 z=4，连通捷径口与楼梯）
+            for (int kx = 9; kx <= 11; kx++) {
+                int x = side * kx;
+                for (int z = -4; z <= -2; z++) {
+                    set(level, x, 67, z, Blocks.DEEPSLATE_BRICKS);
+                }
+                set(level, x, 67, 4, Blocks.DEEPSLATE_BRICKS);
+                setRaw(level, side * 9, 68, -3, Blocks.IRON_BARS.defaultBlockState());
+                setRaw(level, side * 9, 68, -2, Blocks.IRON_BARS.defaultBlockState());
+            }
+        }
+
+        // 4. 第三层北侧货运龙门高台（x=-14..14, z=-11..-8, y=70 实心地板，脚踏 y=71，承载 R4_ARCHER (0.5,71,-10.5)）
+        //    北墙前 z=-14..-12 底层 y=65..69 完全留空，确保北出口终端绝不遮挡！
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -11; z <= -8; z++) {
+                boolean trim = z == -8 || Math.abs(x) == 14;
+                set(level, x, 70, z, trim ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE);
+            }
+            // 前缘护栏（中央 x=-1..1 留给白名单北支撑与俯射视野）
+            if (Math.abs(x) >= 2 && Math.abs(x) <= 11) {
+                setRaw(level, x, 71, -8, Blocks.IRON_BARS.defaultBlockState());
+            }
+        }
+        // 高台两侧承重实心钢柱（x=±6, z=-8, y=65..69），绝不参与破坏
+        for (int sx : new int[]{-6, 6}) {
+            for (int y = 65; y <= 69; y++) {
+                set(level, sx, y, -8, y == 67 ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.DEEPSLATE_BRICKS);
+            }
+        }
+
+        // 5. 井顶工业吊机钢梁与冷白照明天窗（y=75..77）
+        for (int z : new int[]{-9, -2, 5}) {
+            for (int x = -14; x <= 14; x++) {
+                set(level, x, 76, z, (Math.abs(x) % 4 == 0)
+                        ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.DEEPSLATE_TILES);
+            }
+        }
+        for (int sx : new int[]{-5, 5}) {
+            for (int z = -11; z <= 9; z++) {
+                set(level, sx, 77, z, (z % 4 == 0) ? Blocks.SEA_LANTERN : Blocks.POLISHED_DEEPSLATE);
+            }
+        }
+        // 吊机悬垂铁链意象（高空 y=73..75，远离地面走位）
+        for (int sx : new int[]{-4, 4}) {
+            for (int y = 73; y <= 75; y++) {
+                setRaw(level, sx, y, -2, Blocks.IRON_BARS.defaultBlockState());
+            }
+        }
+    }
+
     // ================================================================ 装置静态结构与状态切换
 
     private static void buildDeviceStructure(ServerLevel level, RoomDevices.DeviceView device) {
@@ -850,6 +973,8 @@ public final class RoomBuilder {
             case R5_PRAYER_ALTAR -> buildPrayerAltarStructure(level, device);
             case R5_INNER_BASIN -> buildInnerBasinStructure(level, device);
             case EVENT_OPTION -> buildEventOptionStructure(level, device);
+            case R4_BREAKABLE -> refreshBreakableStructure(level, device);
+            case R4_TEMP_CACHE -> buildTempCacheStructure(level, device);
         }
     }
 
@@ -1093,6 +1218,52 @@ public final class RoomBuilder {
         set(level, x, y + 1, z, core);
     }
 
+    /**
+     * S29 白名单预设可破坏结构切换：严格只写 {@link RoomPlan#r4BreakableBlocks(int)} 列表内的方块，
+     * 绝不碰任何永久主路、出生点、北出口或保底楼梯。
+     */
+    private static void refreshBreakableStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        int idx = d.visualFlags();
+        boolean broken = d.state() == RoomDevices.DeviceState.STRUCTURE_BROKEN;
+        for (int[] cell : RoomPlan.r4BreakableBlocks(idx)) {
+            int x = cell[0];
+            int y = cell[1];
+            int z = cell[2];
+            if (broken) {
+                if (idx == 2 && y == 65) {
+                    // 北支撑砸塌后底层留碎石台阶，其余清空敞开视野
+                    setStair(level, x, y, z, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+                } else {
+                    set(level, x, y, z, Blocks.AIR);
+                }
+            } else {
+                if (y == 66 && (z == 1 || x == 0)) {
+                    setRaw(level, x, y, z, Blocks.COPPER_GRATE.defaultBlockState());
+                } else if (y == 65 || y == 68) {
+                    set(level, x, y, z, Blocks.WAXED_CUT_COPPER);
+                } else {
+                    set(level, x, y, z, Blocks.CRACKED_DEEPSLATE_BRICKS);
+                }
+            }
+        }
+    }
+
+    /** S29 R4 临时资源箱底座（低矮工业补给基座，上方留空给 3D 悬浮金青资源晶核）。 */
+    private static void buildTempCacheStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        set(level, d.x(), d.y(), d.z(), Blocks.WAXED_CUT_COPPER);
+        set(level, d.x(), d.y() + 1, d.z(), Blocks.AIR);
+    }
+
+    private static void refreshTempCache(ServerLevel level, RoomDevices.DeviceView d) {
+        Block base = switch (d.state()) {
+            case CACHE_AVAILABLE -> Blocks.OCHRE_FROGLIGHT;
+            case CACHE_SEALED -> Blocks.DEEPSLATE_TILES;
+            case CACHE_CONSUMED_BY_MOB -> Blocks.POLISHED_BLACKSTONE;
+            default -> Blocks.GRAY_CONCRETE;
+        };
+        set(level, d.x(), d.y(), d.z(), base);
+    }
+
     // ================================================================ 隐藏式 Light Block 氛围照明
 
     private static void placeAmbientLighting(ServerLevel level, RoomPlan.RoomKind kind) {
@@ -1141,6 +1312,15 @@ public final class RoomBuilder {
             setLightIfAir(level, -5, 69, -2, accentLight);
             setLightIfAir(level, 5, 69, -2, accentLight);
             setLightIfAir(level, 0, 69, 6, softLight);
+        } else if (kind == RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            // 崩塌式运输井：底层中央与两侧货舱、中层主梯、上层北高台均清晰可读。
+            setLightIfAir(level, 0, 69, 2, accentLight);
+            setLightIfAir(level, 0, 69, -5, accentLight);
+            setLightIfAir(level, -10, 66, 1, softLight);
+            setLightIfAir(level, 10, 66, 1, softLight);
+            setLightIfAir(level, -13, 70, 0, softLight);
+            setLightIfAir(level, 13, 70, 0, softLight);
+            setLightIfAir(level, 0, 74, -10, accentLight);
         }
     }
 

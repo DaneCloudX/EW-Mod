@@ -5,6 +5,7 @@ import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.player.PlayerStats;
 import com.ew.ew.system.EWSounds;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -74,6 +75,8 @@ public final class EnemyGoals {
         private int kiteTicks;
         /** M13 斩击后摇 / 格挡收招的剩余 tick。 */
         private int wardenRecover;
+        /** M10 重砸后的 30t 硬直计时。 */
+        private int breakerRecover;
         /** M13 下一次近身动作：false = 剑斩，true = 举剑格挡（严格交替）。 */
         private boolean wardenGuardNext;
         /** M3 每次侧滑切入的方向交替。 */
@@ -117,6 +120,7 @@ public final class EnemyGoals {
             this.burstStrikes = 0;
             this.kiteTicks = 0;
             this.wardenRecover = 0;
+            this.breakerRecover = 0;
             this.wardenGuardNext = false;
             this.strikerSideSign = 1;
             this.patientHomeX = this.mob.getX();
@@ -137,6 +141,7 @@ public final class EnemyGoals {
             this.disguisedSlashWindup = 0;
             this.kiteTicks = 0;
             this.wardenRecover = 0;
+            this.breakerRecover = 0;
             this.patientWanderTicks = 0;
             this.mob.setTelegraphing(false);
             this.mob.setSlashWindup(false);
@@ -175,8 +180,10 @@ public final class EnemyGoals {
                 case M6_ERODER -> tickEroder(target);
                 case M6_HOLLOW -> tickHollow(target);
                 case M9_SUFFERER -> tickSufferer(target);
+                case M10_BREAKER -> tickBreaker(target);
+                case M11_SCAVENGER -> tickScavenger(target);
                 default -> {
-                    // 无动作的种类会落到这里（目前十五种都已覆盖）。
+                    // 无动作的种类会落到这里（目前十七种都已覆盖）。
                 }
             }
         }
@@ -906,6 +913,154 @@ public final class EnemyGoals {
                 return;
             }
             this.mob.getNavigation().stop();
+        }
+
+        // -------------------------------------------------------- 6.4b S29 M10 / M11
+
+        /**
+         * M10 崩解者：重型行进；3.2 格且夹角 <=55° 进入 22t 霸体重砸。
+         * 前 12t 微转 2°/t、后 10t 锁向，命中 13.0 + 0.75 击退，并通知房间做白名单破拆。
+         */
+        private void tickBreaker(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.setGuarding(false);
+            this.mob.setSlashWindup(false);
+            if (brain.pose() == CombatPose.BREAKER_SLAM) {
+                this.mob.getNavigation().stop();
+                this.mob.setHyperArmor(true);
+                this.mob.setTelegraphing(true);
+                if (brain.poseTicks() <= 12) {
+                    rotateBodyTowards(this.mob, target, 2.0F);
+                } else {
+                    this.mob.getLookControl().setLookAt(target, 18.0F, 20.0F);
+                }
+                if (brain.windupFinished(p.windupTicks())) {
+                    this.mob.setHyperArmor(false);
+                    this.mob.setTelegraphing(false);
+                    brain.setPose(CombatPose.BREAKER_STOMP);
+                    brain.setAttackCooldown(p.cooldownTicks());
+                    this.breakerRecover = 30;
+                    this.mob.swing(InteractionHand.MAIN_HAND);
+                    double dx = target.getX() - this.mob.getX();
+                    double dz = target.getZ() - this.mob.getZ();
+                    if (EnemyBrain.inSector(dx, dz, Math.toRadians(this.mob.yBodyRot),
+                            p.reach(), Math.toRadians(65.0D))) {
+                        hit(target, p.attackDamage(), 0.75D);
+                    }
+                    this.mob.enemySound(SoundEvents.ANVIL_LAND, 1.0F, 0.68F);
+                    this.mob.enemySound(SoundEvents.STONE_BREAK, 0.95F, 0.80F);
+                    double yaw = Math.toRadians(this.mob.yBodyRot);
+                    double fx = -Math.sin(yaw);
+                    double fz = Math.cos(yaw);
+                    Vec3 impact = new Vec3(this.mob.getX() + fx * 2.2D, this.mob.getY(),
+                            this.mob.getZ() + fz * 2.2D);
+                    this.mob.notifyBreakerSlam(impact);
+                }
+                return;
+            }
+
+            this.mob.setHyperArmor(false);
+            this.mob.setTelegraphing(false);
+            if (this.breakerRecover > 0) {
+                this.mob.getNavigation().stop();
+                this.breakerRecover--;
+                this.mob.getLookControl().setLookAt(target, 20.0F, 20.0F);
+                return;
+            }
+            if (brain.pose() != CombatPose.BREAKER_STOMP) {
+                brain.setPose(CombatPose.BREAKER_STOMP);
+            }
+            rotateBodyTowards(this.mob, target, 10.0F);
+            this.mob.getLookControl().setLookAt(target, 30.0F, 30.0F);
+            if (brain.attackCooldown() > 0) {
+                this.mob.getNavigation().stop();
+                return;
+            }
+            double d = dist(target);
+            double off = angleOff(this.mob, target);
+            if (d <= p.triggerRange() && off <= 55.0D) {
+                brain.forcePose(CombatPose.BREAKER_SLAM);
+                this.mob.setHyperArmor(true);
+                this.mob.setTelegraphing(true);
+                this.mob.getNavigation().stop();
+                this.mob.enemySound(SoundEvents.ANVIL_PLACE, 0.75F, 0.55F);
+            } else if (d > p.reach() * 0.85D) {
+                chase(target, 1.0D, 4);
+            } else {
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        /**
+         * M11 拾取者：未强化时优先疾奔最近 CACHE_AVAILABLE（2.1 格内通知房间吞噬），
+         * 否则 2.2 格 / ±60° 进入 10t 突刺；强化时伤害 ×1.35。
+         */
+        private void tickScavenger(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
+            if (brain.pose() == CombatPose.SCAVENGER_STRIKE) {
+                this.mob.getNavigation().stop();
+                this.mob.setTelegraphing(true);
+                if (brain.poseTicks() <= 7) {
+                    rotateBodyTowards(this.mob, target, 18.0F);
+                } else {
+                    this.mob.getLookControl().setLookAt(target, 20.0F, 22.0F);
+                }
+                if (brain.windupFinished(p.windupTicks())) {
+                    this.mob.setTelegraphing(false);
+                    this.mob.setSlashWindup(false);
+                    brain.setPose(CombatPose.SCAVENGER_SPRINT);
+                    brain.setAttackCooldown(p.cooldownTicks());
+                    this.mob.swing(InteractionHand.MAIN_HAND);
+                    double dx = target.getX() - this.mob.getX();
+                    double dz = target.getZ() - this.mob.getZ();
+                    if (EnemyBrain.inSector(dx, dz, Math.toRadians(this.mob.yBodyRot),
+                            p.reach(), Math.toRadians(60.0D))) {
+                        double damage = p.attackDamage()
+                                * (this.mob.isScavengerBuffed()
+                                ? TrialHumanoid.SCAVENGER_BUFF_DAMAGE_MULT : 1.0F);
+                        hit(target, damage, 0.20D);
+                    }
+                    this.mob.enemySound(SoundEvents.PLAYER_ATTACK_SWEEP, 0.58F, 1.62F);
+                }
+                return;
+            }
+
+            this.mob.setTelegraphing(false);
+            this.mob.setSlashWindup(false);
+            BlockPos cache = this.mob.getScavengerCacheTarget();
+            if (!this.mob.isScavengerBuffed() && cache != null) {
+                brain.setPose(CombatPose.SCAVENGER_SPRINT);
+                double cx = cache.getX() + 0.5D;
+                double cy = cache.getY();
+                double cz = cache.getZ() + 0.5D;
+                this.mob.getNavigation().moveTo(cx, cy, cz, 1.25D);
+                if (this.mob.distanceToSqr(cx, cy, cz) <= 2.1D * 2.1D) {
+                    this.mob.notifyScavengerConsume(cache);
+                }
+                return;
+            }
+            brain.setPose(CombatPose.SCAVENGER_SPRINT);
+            this.mob.getLookControl().setLookAt(target, 35.0F, 35.0F);
+            if (brain.attackCooldown() > 0) {
+                this.mob.getNavigation().stop();
+                return;
+            }
+            double d = dist(target);
+            double off = angleOff(this.mob, target);
+            if (d <= p.triggerRange() && off <= 60.0D) {
+                brain.forcePose(CombatPose.SCAVENGER_STRIKE);
+                this.mob.setTelegraphing(true);
+                this.mob.setSlashWindup(true);
+                this.mob.getNavigation().stop();
+            } else if (d > p.reach() * 0.85D) {
+                chase(target, 1.0D, 2);
+            } else {
+                this.mob.getNavigation().stop();
+            }
         }
 
         // -------------------------------------------------------- 6.5 S27 M13 长剑监察体

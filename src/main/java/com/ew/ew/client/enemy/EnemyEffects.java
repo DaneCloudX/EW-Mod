@@ -102,11 +102,18 @@ public final class EnemyEffects {
         java.util.List<TrialHumanoid> casters = null;
         java.util.List<TrialHumanoid> supports = null;
         java.util.List<TrialHumanoid> archers = null;
+        java.util.List<TrialHumanoid> buffedScavengers = null;
         for (Entity entity : level.entitiesForRendering()) {
             if (!(entity instanceof TrialHumanoid humanoid) || !humanoid.isAlive()) {
                 continue;
             }
             CombatPose poseNow = humanoid.getCombatPose();
+            if (humanoid.getKind() == EnemyKind.M11_SCAVENGER && humanoid.isScavengerBuffed()) {
+                if (buffedScavengers == null) {
+                    buffedScavengers = new ArrayList<>();
+                }
+                buffedScavengers.add(humanoid);
+            }
             if (poseNow == CombatPose.CAST_NORMAL || poseNow == CombatPose.CAST_OVERDRAFT) {
                 if (casters == null) {
                     casters = new java.util.ArrayList<>();
@@ -185,7 +192,7 @@ public final class EnemyEffects {
 
         boolean drawWave = perceptionOn && wave > 0.0F && wave < 1.0F;
         if (telegraphs == null && casters == null && supports == null && archers == null
-                && residuals == null && !drawWave) {
+                && buffedScavengers == null && residuals == null && !drawWave) {
             return;
         }
 
@@ -239,6 +246,12 @@ public final class EnemyEffects {
                     }
                     pose.popPose();
                 }
+            }
+        }
+        // S29 M11 拾取者抢夺资源后的金黄高光强化环（提醒玩家：现在击杀拿双倍奖励！）
+        if (buffedScavengers != null) {
+            for (TrialHumanoid scav : buffedScavengers) {
+                drawScavengerBuffAura(lineVc, pose, camera.pos, scav, seconds, partialTick);
             }
         }
         // S26.2 低理智异常感知：玩家脚下扩散的淡紫扫描波 + 差异化异常真身残影（保留深度测试，不穿墙）。
@@ -305,7 +318,8 @@ public final class EnemyEffects {
     private static boolean needsTelegraph(TrialHumanoid humanoid, CombatPose poseNow) {
         if (humanoid.isGuarding() || poseNow == CombatPose.WARDEN_SLASH
                 || poseNow == CombatPose.STRIKER_SIDESTEP || poseNow == CombatPose.STRIKER_FLURRY
-                || poseNow == CombatPose.ERODER_SLASH || poseNow == CombatPose.HOLLOW_CLEAVE) {
+                || poseNow == CombatPose.ERODER_SLASH || poseNow == CombatPose.HOLLOW_CLEAVE
+                || poseNow == CombatPose.BREAKER_SLAM || poseNow == CombatPose.SCAVENGER_STRIKE) {
             return true;
         }
         if (poseNow == CombatPose.HEAVY_WINDUP) {
@@ -418,6 +432,12 @@ public final class EnemyEffects {
         } else if (poseNow == CombatPose.HOLLOW_CLEAVE) {
             float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(80.0D), p, 0xFF3E3E, 0.22F, 0.46F);
+        } else if (poseNow == CombatPose.BREAKER_SLAM) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(65.0D), p, 0xFF8C1A, 0.22F, 0.46F);
+        } else if (poseNow == CombatPose.SCAVENGER_STRIKE) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFFCA3A, 0.20F, 0.42F);
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_DISGUISED && humanoid.isSlashWindup()) {
             float p = Mth.clamp(age / 7.0F, 0.0F, 1.0F);
             fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFF3E4D, 0.20F, 0.42F);
@@ -456,6 +476,12 @@ public final class EnemyEffects {
         } else if (poseNow == CombatPose.HOLLOW_CLEAVE) {
             float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(80.0D), p, 0xFFBB66, 0.94F);
+        } else if (poseNow == CombatPose.BREAKER_SLAM) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(65.0D), p, 0xFFE066, 0.94F);
+        } else if (poseNow == CombatPose.SCAVENGER_STRIKE) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFFF2A6, 0.90F);
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_DISGUISED && humanoid.isSlashWindup()) {
             float p = Mth.clamp(age / 7.0F, 0.0F, 1.0F);
             borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFF8A93, 0.90F);
@@ -1262,6 +1288,26 @@ public final class EnemyEffects {
         pose.translate(mobPos.x - cam.x, mobPos.y + 0.12D - cam.y, mobPos.z - cam.z);
         drawTriArc(vc, pose.last(), yaw - Math.toRadians(80.0D), yaw + Math.toRadians(80.0D),
                 1.42D, 1.56D, 22, 0xC696FF, (float) (baseA * 0.72D));
+        pose.popPose();
+    }
+
+    /** S29 M11 拾取者吞噬临时资源后的金黄过载光环（旋转双弧 + 头顶金环），提示击杀可夺双倍奖励。 */
+    private static void drawScavengerBuffAura(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                              TrialHumanoid scav, double seconds, float partialTick) {
+        Vec3 pos = scav.getPosition(partialTick);
+        double spin = seconds * 3.6D;
+        pose.pushPose();
+        pose.translate(pos.x - cam.x, pos.y + 0.14D - cam.y, pos.z - cam.z);
+        for (int i = 0; i < 3; i++) {
+            double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+            drawTriArc(vc, pose.last(), a0, a0 + 1.25D, 0.62D, 0.72D, 10, 0xFFD24D, 0.90F);
+        }
+        pose.popPose();
+
+        pose.pushPose();
+        pose.translate(pos.x - cam.x, pos.y + 1.98D - cam.y, pos.z - cam.z);
+        double bob = 0.28D + 0.04D * Math.sin(seconds * 6.5D);
+        drawTriRing(vc, pose.last(), bob, 0.024D, 0xFFF2A6, 0.88F, 22);
         pose.popPose();
     }
 

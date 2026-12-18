@@ -47,7 +47,11 @@ public final class RoomDevices {
         /** S28 R5 两处一次性清心补给钵。 */
         R5_INNER_BASIN,
         /** S28 事件房 2/3 选一的选项终端。 */
-        EVENT_OPTION
+        EVENT_OPTION,
+        /** S29 白名单预设脆弱结构（只能被 M10 崩解者砸坏）。 */
+        R4_BREAKABLE,
+        /** S29 场地临时资源点（玩家与 M11 开场竞速）。 */
+        R4_TEMP_CACHE
     }
 
     public enum DeviceState {
@@ -75,7 +79,19 @@ public final class RoomDevices {
         /** S28：事件选项中选。 */
         EVENT_CHOSEN,
         /** S28：同房其余选项被锁。 */
-        EVENT_LOCKED
+        EVENT_LOCKED,
+        /** S29：白名单脆弱结构完好。 */
+        STRUCTURE_INTACT,
+        /** S29：白名单结构已破拆。 */
+        STRUCTURE_BROKEN,
+        /** S29：资源点被对应结构封锁。 */
+        CACHE_SEALED,
+        /** S29：资源点可被玩家或 M11 抢夺。 */
+        CACHE_AVAILABLE,
+        /** S29：资源点已被玩家拾取。 */
+        CACHE_COLLECTED,
+        /** S29：资源点已被 M11 吃掉。 */
+        CACHE_CONSUMED_BY_MOB
     }
 
     public enum Action {
@@ -156,6 +172,12 @@ public final class RoomDevices {
     public static final double BASIN_SANITY = 12.0D;
     /** S28 事件选项的最大右键距离。 */
     public static final double EVENT_INTERACT_RANGE = 4.2D;
+    /** S29 M10 白名单重砸的水平判定半径。 */
+    public static final double BREAKER_SMASH_RANGE = 4.2D;
+    /** S29 玩家拾取 R4 临时资源：+20 MP、+4 HP、+8 理智、+1 流派等级。 */
+    public static final double CACHE_MANA = 20.0D;
+    public static final float CACHE_HEALTH = 4.0F;
+    public static final double CACHE_SANITY = 8.0D;
 
     private static final double EPS = 1.0E-9D;
 
@@ -195,6 +217,14 @@ public final class RoomDevices {
     public record EventSelection(int deviceId, int eventOrdinal, int optionIndex, int playerId) {
     }
 
+    /** R4 玩家拾取临时资源点的一次性结果。 */
+    public record CachePickup(int deviceId, int playerId) {
+    }
+
+    /** R4 白名单结构被 M10 重砸破拆的结果；breakableIndex 为 0 / 1 / 2。 */
+    public record BrokenStructure(int deviceId, int breakableIndex) {
+    }
+
     /**
      * 一次 tick / 一次交互产生的外部效果。运行时不直接改状态，只消费本对象。
      * 字段默认值 = 无效果（0 / 空表 / -1）。
@@ -204,6 +234,8 @@ public final class RoomDevices {
         private final List<SupplyGrant> supplies = new ArrayList<>();
         private final List<BasinGrant> basinGrants = new ArrayList<>();
         private final List<EventSelection> eventSelections = new ArrayList<>();
+        private final List<CachePickup> cachePickups = new ArrayList<>();
+        private final List<BrokenStructure> brokenStructures = new ArrayList<>();
         private final List<Integer> observationsCompleted = new ArrayList<>();
         private boolean allObservationDisabled;
         private boolean shatterDrainEnemyMana;
@@ -229,6 +261,14 @@ public final class RoomDevices {
 
         public List<EventSelection> eventSelections() {
             return Collections.unmodifiableList(eventSelections);
+        }
+
+        public List<CachePickup> cachePickups() {
+            return Collections.unmodifiableList(cachePickups);
+        }
+
+        public List<BrokenStructure> brokenStructures() {
+            return Collections.unmodifiableList(brokenStructures);
         }
 
         /** 本 tick 所有 R1 观测装置首次全部进入 DISABLED（仅触发一次）。 */
@@ -257,7 +297,8 @@ public final class RoomDevices {
 
         public boolean isEmpty() {
             return ambushes.isEmpty() && supplies.isEmpty() && basinGrants.isEmpty()
-                    && eventSelections.isEmpty() && observationsCompleted.isEmpty()
+                    && eventSelections.isEmpty() && cachePickups.isEmpty()
+                    && brokenStructures.isEmpty() && observationsCompleted.isEmpty()
                     && !allObservationDisabled && !shatterDrainEnemyMana
                     && enemyManaPerEnemy == 0.0D && playerManaGrant == 0.0D;
         }
@@ -341,6 +382,7 @@ public final class RoomDevices {
             case R3_SILENT_WARD -> r3(RoomPlan.r3TerminalIsMimic(spec.seed()));
             case R5_PRAYER_HALL -> r5();
             case EVENT_CHAMBER -> event(RunEventState.EventKind.pickForSeed(spec.seed()));
+            case R4_FREIGHT_SHAFT -> r4();
             case LEGACY -> new RoomDevices(List.of());
         };
     }
@@ -423,6 +465,27 @@ public final class RoomDevices {
             RoomPlan.Anchor basin = RoomPlan.R5_BASINS.get(i);
             list.add(new Device(3 + i, DeviceType.R5_INNER_BASIN, basin.x(), basin.y(), basin.z(),
                     basin.facingOrdinal(), false, DeviceState.BASIN_READY, 0, 0.0D, 0));
+        }
+        return new RoomDevices(list);
+    }
+
+    /**
+     * S29 R4 运输井：id 0/1/2 三处白名单脆弱结构（visualFlags=breakableIndex），
+     * id 3/4/5 三处临时资源点（中心 initial available；西/东分别绑定 0/1 并初始 sealed）。
+     */
+    public static RoomDevices r4() {
+        List<Device> list = new ArrayList<>(6);
+        for (int i = 0; i < RoomPlan.R4_BREAKABLES.size(); i++) {
+            RoomPlan.Anchor anchor = RoomPlan.R4_BREAKABLES.get(i);
+            list.add(new Device(i, DeviceType.R4_BREAKABLE, anchor.x(), anchor.y(), anchor.z(),
+                    anchor.facingOrdinal(), false, DeviceState.STRUCTURE_INTACT, 0, 0.0D, i));
+        }
+        for (int i = 0; i < RoomPlan.R4_CACHES.size(); i++) {
+            RoomPlan.Anchor cache = RoomPlan.R4_CACHES.get(i);
+            int boundBreakable = i == 0 ? 0xF : i - 1;
+            DeviceState state = i == 0 ? DeviceState.CACHE_AVAILABLE : DeviceState.CACHE_SEALED;
+            list.add(new Device(3 + i, DeviceType.R4_TEMP_CACHE, cache.x(), cache.y(), cache.z(),
+                    cache.facingOrdinal(), false, state, 0, 0.0D, boundBreakable));
         }
         return new RoomDevices(list);
     }
@@ -597,6 +660,102 @@ public final class RoomDevices {
         return false;
     }
 
+    // ---- S29 R4 白名单结构 / 临时资源点
+
+    public int brokenStructureCount() {
+        int count = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R4_BREAKABLE && d.state == DeviceState.STRUCTURE_BROKEN) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public int totalBreakableCount() {
+        int count = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R4_BREAKABLE) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 距离玩家 (x,z) 最近的、当前 CACHE_AVAILABLE 的临时资源点只读视图。
+     * 无可用资源时返回 null；M11 运行时同步坐标和玩家调试都走这一个确定性入口。
+     */
+    public DeviceView nearestAvailableCache(double x, double z) {
+        Device best = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (Device d : devices) {
+            if (d.type != DeviceType.R4_TEMP_CACHE
+                    || d.state != DeviceState.CACHE_AVAILABLE) {
+                continue;
+            }
+            double dx = d.x + 0.5D - x;
+            double dz = d.z + 0.5D - z;
+            double dist = dx * dx + dz * dz;
+            if (dist < bestDist - 1.0E-12D
+                    || (Math.abs(dist - bestDist) <= 1.0E-12D
+                    && (best == null || d.id < best.id))) {
+                best = d;
+                bestDist = dist;
+            }
+        }
+        return best == null ? null : view(best);
+    }
+
+    /**
+     * S29 M10 白名单重砸结算：所有仍 STRUCTURE_INTACT 且落点水平距离 <=4.2 的
+     * R4_BREAKABLE 变 BROKEN，并立即可解封同 breakableIndex 的 SEALED 资源点。
+     * 不改任何方块、不调用原版自由爆炸；返回的 Events 含 brokenStructures 供运行时提示/刷新。
+     */
+    public Events onBreakerSlam(double impactX, double impactY, double impactZ) {
+        Events events = new Events();
+        for (Device d : devices) {
+            if (d.type != DeviceType.R4_BREAKABLE || d.state != DeviceState.STRUCTURE_INTACT) {
+                continue;
+            }
+            double dx = d.x + 0.5D - impactX;
+            double dz = d.z + 0.5D - impactZ;
+            if (Math.hypot(dx, dz) > BREAKER_SMASH_RANGE) {
+                continue;
+            }
+            int breakableIndex = d.visualFlags & 0xF;
+            d.state = DeviceState.STRUCTURE_BROKEN;
+            d.stateStartTick = lastTick;
+            d.interactionTicks = 0;
+            events.brokenStructures.add(new BrokenStructure(d.id, breakableIndex));
+            for (Device cache : devices) {
+                if (cache.type == DeviceType.R4_TEMP_CACHE
+                        && cache.state == DeviceState.CACHE_SEALED
+                        && (cache.visualFlags & 0xF) == breakableIndex) {
+                    cache.state = DeviceState.CACHE_AVAILABLE;
+                    cache.stateStartTick = lastTick;
+                    cache.targetEntityId = 0;
+                    cache.interactionTicks = 0;
+                }
+            }
+        }
+        return events;
+    }
+
+    /** 仅 CACHE_AVAILABLE 能被 M11 吃掉；重复调用严格 no-op。 */
+    public boolean consumeCacheByMob(int deviceId) {
+        Device d = find(deviceId);
+        if (d == null || d.type != DeviceType.R4_TEMP_CACHE
+                || d.state != DeviceState.CACHE_AVAILABLE) {
+            return false;
+        }
+        d.state = DeviceState.CACHE_CONSUMED_BY_MOB;
+        d.stateStartTick = lastTick;
+        d.targetEntityId = 0;
+        d.interactionTicks = 0;
+        return true;
+    }
+
     /** 只测观察用：内部真伪，绝不进 view。 */
     boolean isMimic(int deviceId) {
         Device d = find(deviceId);
@@ -627,6 +786,10 @@ public final class RoomDevices {
             case R5_PRAYER_ALTAR -> useObservation(d, playerId, distance, now);
             case R5_INNER_BASIN -> useBasin(d, playerId, distance, now, events);
             case EVENT_OPTION -> useEventOption(d, playerId, distance, now, events);
+            case R4_BREAKABLE -> {
+                // S29：白名单结构只能由 M10 重砸回调破拆，玩家右键无效。
+            }
+            case R4_TEMP_CACHE -> useCache(d, playerId, distance, now, events);
         }
         return events;
     }
@@ -784,6 +947,22 @@ public final class RoomDevices {
         events.eventSelections.add(new EventSelection(d.id, eventOrdinal, optionIndex, playerId));
     }
 
+    private void useCache(Device d, int playerId, double distance, long now, Events events) {
+        if (d.type != DeviceType.R4_TEMP_CACHE || d.state != DeviceState.CACHE_AVAILABLE) {
+            return;
+        }
+        if (!(distance >= 0.0D) || !Double.isFinite(distance)
+                || distance > CHANNEL_START_RANGE) {
+            return;
+        }
+        d.state = DeviceState.CACHE_COLLECTED;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.interactionTicks = 1;
+        d.durationTicks = 1;
+        events.cachePickups.add(new CachePickup(d.id, playerId));
+    }
+
     // ---- R2 四态
 
     /** 普通右键循环：HOLD → CUT → TRANSFER → HOLD（DESTROYED 永久拒绝）。 */
@@ -929,6 +1108,9 @@ public final class RoomDevices {
                 case R5_PRAYER_ALTAR -> tickPrayerAltar(d, now, input);
                 case R5_INNER_BASIN, EVENT_OPTION -> {
                     // 补给与事件选项只由玩家一次性右键结算。
+                }
+                case R4_BREAKABLE, R4_TEMP_CACHE -> {
+                    // S29：破拆只由 M10 的 onBreakerSlam 回调，资源点只由玩家 / M11 即时消费。
                 }
             }
         }

@@ -48,7 +48,7 @@ class S28PrayerAndEventsTest {
 
     @Test
     void s28EnemyProfilesPosesVariantAndPerceptionAreFrozen() {
-        assertEquals(15, EnemyKind.values().length);
+        assertEquals(17, EnemyKind.values().length);
         assertEquals(List.of("m6_eroder", "m6_hollow", "m9_sufferer"),
                 List.of(EnemyKind.M6_ERODER.id(), EnemyKind.M6_HOLLOW.id(),
                         EnemyKind.M9_SUFFERER.id()));
@@ -753,7 +753,7 @@ class S28PrayerAndEventsTest {
         assertTrue(trials.contains("private void enterEventInterlude()"));
         assertTrue(trials.contains("eventState.activateForNextCombat()"));
         assertTrue(trials.contains("eventState.onCombatCleared()"));
-        assertTrue(trials.contains("eventState.outgoingDamageMultiplier(isSpellDamage(e))"));
+        assertTrue(trials.contains("t.eventState.outgoingDamageMultiplier(spell)"));
         assertTrue(trials.contains("eventState.incomingDamageMultiplier()"));
         assertTrue(trials.contains("eventState.extraManaRegenPerSecond()"));
         assertTrue(trials.contains("eventState.reset()"));

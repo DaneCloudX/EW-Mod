@@ -296,6 +296,8 @@
   "entity.ew.trial_humanoid.m6_eroder": "蚀理信徒",
   "entity.ew.trial_humanoid.m6_hollow": "毁灭者壳 · 虚刃狂信徒",
   "entity.ew.trial_humanoid.m9_sufferer": "信仰者壳 · 受难者",
+  "entity.ew.trial_humanoid.m10_breaker": "毁灭者壳 · 崩解者",
+  "entity.ew.trial_humanoid.m11_scavenger": "投机者壳 · 拾取者",
 
   "ew.event.overdraft.title": "超额授信",
   "ew.event.overdraft.prompt": "接入台检测到透支通道仍处于开放态。",

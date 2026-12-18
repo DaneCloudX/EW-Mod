@@ -8,6 +8,7 @@ import com.ew.ew.player.PlayerStats;
 import com.ew.ew.registry.EWEntities;
 import com.ew.ew.trial.RunEventState;
 import com.ew.ew.trial.RunEventState.EventKind;
+import com.ew.ew.trial.RunBuildState;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -27,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * S26.3 服务端房间生命周期（试炼正式流程与 {@code /ew debug room} 共用同一个类）。
@@ -61,6 +63,10 @@ public final class RoomRuntime {
     public static final int PASSIVE_HURT_COOLDOWN_TICKS = 40;
     /** S27：误伤被动人形时，激怒该半径内尚未暴走的 M1_DISGUISED。 */
     public static final double PASSIVE_AGGRO_RADIUS = 16.0D;
+    /** S29 强化 M11 被玩家击杀的额外奖励。 */
+    public static final double SCAVENGER_DOUBLE_MANA = 40.0D;
+    public static final float SCAVENGER_DOUBLE_HEALTH = 6.0F;
+    public static final double SCAVENGER_DOUBLE_SANITY = 12.0D;
 
     /** 房间结果。{@code CLEARED} 只在状态跃迁的那一次 tick 返回（保证只触发一次 clear 信号）。 */
     public enum Outcome {
@@ -94,6 +100,10 @@ public final class RoomRuntime {
     /** LAST_CAST 选 A 后，半血伏击者未击杀前为 true。 */
     private boolean eventAmbushPending;
     private int r5ErosionTicks;
+    /** S29 玩家构筑状态（正式由 Trials 持有；调试房由 debugBuildState 注入）。 */
+    private RunBuildState buildState;
+    /** 可选测试 / 外部升级回调；仅在未注入 RunBuildState 时兜底。 */
+    private Consumer<ServerPlayer> buildUpgradeHandler;
 
     private Outcome outcome = Outcome.ONGOING;
     private boolean cleared;
@@ -234,6 +244,19 @@ public final class RoomRuntime {
         return eventAmbushPending;
     }
 
+    public void setBuildState(RunBuildState state) {
+        this.buildState = state;
+    }
+
+    public RunBuildState buildState() {
+        return buildState;
+    }
+
+    /** 可选的外部升级回调（仅没有注入 RunBuildState 时用于兜底）。 */
+    public void setBuildUpgradeHandler(Consumer<ServerPlayer> handler) {
+        this.buildUpgradeHandler = handler;
+    }
+
     public void setListener(Listener listener) {
         this.listener = listener;
     }
@@ -292,6 +315,9 @@ public final class RoomRuntime {
                 }
             }
         }
+        if (spec.kind() == RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            tickR4Caches();
+        }
         commit();
     }
 
@@ -317,6 +343,14 @@ public final class RoomRuntime {
             mob.setPassiveHarmedHandler(this::onPassiveHarmed);
         } else if (owner != null && owner.isAlive() && !owner.isSpectator()) {
             mob.setTarget(owner);
+        }
+        if (spec.kind() == RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            if (kind == EnemyKind.M10_BREAKER) {
+                mob.setBreakerSlamHandler(this::onBreakerSlam);
+            } else if (kind == EnemyKind.M11_SCAVENGER) {
+                mob.setScavengerConsumeHandler(this::onScavengerConsume);
+                mob.setScavengerDoubleLootHandler(this::onScavengerDoubleLoot);
+            }
         }
         return mob;
     }
@@ -387,6 +421,8 @@ public final class RoomRuntime {
         apply(events);
         commit();
 
+        // S29：M11 每 tick 只跟踪最近的 CACHE_AVAILABLE；破拆 / 拾取永远不参与 R4 清场判定。
+        tickR4Caches();
         // S28：R5 外环侵蚀；清光怪或三祭坛全中断 / 玩家死亡时停止，避免清场后折磨。
         tickR5Erosion();
         // 事件房 LAST_CAST 选 A：伏击者死后先结算“立即 +6HP + 下房 1.30 增伤”。
@@ -450,6 +486,7 @@ public final class RoomRuntime {
             case R5_PRAYER_HALL -> objectiveComplete;
             // 兼容旧调用：事件已解决且 wave 空才通过（有伏击时 wave 必不空）。
             case EVENT_CHAMBER -> objectiveComplete && waveEmpty;
+            case R4_FREIGHT_SHAFT -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -472,6 +509,7 @@ public final class RoomRuntime {
             // 旧 5 参兼容：EVENT 第 2 位读 eventResolved、第 3 位读 eventAmbushPending。
             case EVENT_CHAMBER -> allObservationsDisabled
                     && (!allRecordsCollected || waveEmpty);
+            case R4_FREIGHT_SHAFT -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -591,8 +629,123 @@ public final class RoomRuntime {
             case R5_PRAYER_HALL -> allPrayerAltarsDisrupted;
             case EVENT_CHAMBER -> eventResolved
                     && (!eventAmbushPending || waveEmpty);
+            case R4_FREIGHT_SHAFT -> waveEmpty;
             default -> waveEmpty;
         };
+    }
+
+    // ------------------------------------------------------------ S29 R4 白名单破拆 / M11 资源
+
+    /**
+     * 每 tick 给未强化的 M11 同步最近 CACHE_AVAILABLE 锚点（没有则 null）。
+     * 强化时总是清空目标，避免 buff 结束后朝已被吃掉的旧资源点空跑。
+     */
+    private void tickR4Caches() {
+        if (spec.kind() != RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            return;
+        }
+        for (Mob mob : wave) {
+            if (!(mob instanceof TrialHumanoid humanoid) || !humanoid.isAlive()
+                    || humanoid.getKind() != EnemyKind.M11_SCAVENGER) {
+                continue;
+            }
+            if (humanoid.isScavengerBuffed()) {
+                humanoid.setScavengerCacheTarget(null);
+                continue;
+            }
+            RoomDevices.DeviceView cache = devices.nearestAvailableCache(
+                    humanoid.getX(), humanoid.getZ());
+            humanoid.setScavengerCacheTarget(cache == null ? null
+                    : new BlockPos(cache.x(), cache.y(), cache.z()));
+        }
+    }
+
+    /** M10 重砸落点：只切白名单预设状态并刷新快照，绝不调用原版自由爆炸。 */
+    private void onBreakerSlam(TrialHumanoid breaker, Vec3 impact) {
+        if (stopped || spec.kind() != RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            return;
+        }
+        RoomDevices.Events events = devices.onBreakerSlam(impact.x, impact.y, impact.z);
+        if (events.brokenStructures().isEmpty()) {
+            return;
+        }
+        for (RoomDevices.BrokenStructure broken : events.brokenStructures()) {
+            RoomDevices.DeviceView view = devices.view(broken.deviceId());
+            if (view != null) {
+                RoomBuilder.refreshDevice(level, view);
+            }
+        }
+        commit();
+        level.playSound(null, impact.x, impact.y, impact.z,
+                SoundEvents.STONE_BREAK, SoundSource.BLOCKS, 1.0F, 0.78F);
+        if (owner != null && owner.isAlive()) {
+            owner.sendSystemMessage(Component.literal("§6崩塌 §8· §f脆弱结构已破拆（"
+                    + devices.brokenStructureCount() + "/" + devices.totalBreakableCount()
+                    + "）· 隐藏资源点已解封"));
+        }
+    }
+
+    /** M11 抵达资源点：先校验缓存仍 AVAILABLE 且幂等消费，再授予它 200t 抢夺强化。 */
+    private void onScavengerConsume(TrialHumanoid scavenger, BlockPos cachePos) {
+        if (stopped || spec.kind() != RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            return;
+        }
+        int cacheId = -1;
+        for (RoomDevices.DeviceView view : devices.views()) {
+            if (view.type() == RoomDevices.DeviceType.R4_TEMP_CACHE
+                    && view.x() == cachePos.getX() && view.y() == cachePos.getY()
+                    && view.z() == cachePos.getZ()) {
+                cacheId = view.id();
+                break;
+            }
+        }
+        if (cacheId >= 0 && devices.consumeCacheByMob(cacheId)) {
+            scavenger.setScavengerCacheTarget(null);
+            scavenger.grantScavengerBuff();
+            commit();
+            if (owner != null && owner.isAlive()) {
+                owner.sendSystemMessage(Component.literal(
+                        "§c拾取者吞掉了临时资源 · 它进入 10 秒抢夺强化"));
+            }
+        } else {
+            scavenger.setScavengerCacheTarget(null);
+        }
+    }
+
+    /**
+     * 强化 M11 被玩家击杀：+40 MP / +6 HP / +12 理智 / +1 构筑等级。
+     * 不触碰玩家背包、遗物或货币，也不重复调用（die 每实体只一次）。
+     */
+    private void onScavengerDoubleLoot(ServerPlayer killer, TrialHumanoid scavenger) {
+        if (killer == null || !killer.isAlive()) {
+            return;
+        }
+        PlayerStats.addMana(killer, SCAVENGER_DOUBLE_MANA);
+        killer.heal(SCAVENGER_DOUBLE_HEALTH);
+        PlayerStats.addSanity(killer, SCAVENGER_DOUBLE_SANITY);
+        grantBuildRank(killer);
+        killer.sendSystemMessage(Component.literal(
+                "§d双倍额外奖励 §8· §f+40 MP / +6 HP / +12 理智 / +1 构筑等级"));
+    }
+
+    /** R4 拾取 / 强化 M11 击杀的 +1 流派等级：优先注入的 RunBuildState，其次可选回调。 */
+    private void grantBuildRank(ServerPlayer player) {
+        if (player == null || !player.isAlive()) {
+            return;
+        }
+        if (this.buildState != null) {
+            RunBuildState.Archetype granted = this.buildState.grantBonusUpgrade(spec.seed());
+            if (granted != null) {
+                player.sendSystemMessage(Component.literal(
+                        "§d构筑升级 §8· §f" + granted.title() + " +1 · "
+                                + this.buildState.summary()));
+            } else {
+                player.sendSystemMessage(Component.literal(
+                        "§d构筑已满级 §8· §f" + this.buildState.summary()));
+            }
+        } else if (this.buildUpgradeHandler != null) {
+            this.buildUpgradeHandler.accept(player);
+        }
     }
 
     /**
@@ -678,6 +831,19 @@ public final class RoomRuntime {
                 PlayerStats.addSanity(player, RoomDevices.BASIN_SANITY);
                 level.playSound(null, player.getX(), player.getY(), player.getZ(),
                         SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.85F, 1.25F);
+            }
+        }
+
+        // S29 R4 临时资源：玩家 +20 MP / +4 HP / +8 理智，并立刻授予 +1 流派等级。
+        for (RoomDevices.CachePickup pickup : events.cachePickups()) {
+            ServerPlayer player = playerById(pickup.playerId());
+            if (player != null) {
+                PlayerStats.addMana(player, RoomDevices.CACHE_MANA);
+                player.heal(RoomDevices.CACHE_HEALTH);
+                PlayerStats.addSanity(player, RoomDevices.CACHE_SANITY);
+                level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.72F, 1.40F);
+                grantBuildRank(player);
             }
         }
 

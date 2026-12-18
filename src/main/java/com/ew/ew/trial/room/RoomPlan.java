@@ -1,5 +1,7 @@
 package com.ew.ew.trial.room;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -58,7 +60,9 @@ public final class RoomPlan {
         /** S28 环形祷告厅：三座祭坛全部中断才通关。 */
         R5_PRAYER_HALL,
         /** S28 事件房：四选一抉择，LAST_CAST A 还有半血伏击。 */
-        EVENT_CHAMBER
+        EVENT_CHAMBER,
+        /** S29 崩塌式运输井：三层垂直结构 + 白名单可破坏捷径。 */
+        R4_FREIGHT_SHAFT
     }
 
     /**
@@ -85,7 +89,24 @@ public final class RoomPlan {
     public static boolean usesDevices(RoomKind kind) {
         return kind == RoomKind.R1_OBSERVATION || kind == RoomKind.R2_POWER
                 || kind == RoomKind.R3_SILENT_WARD || kind == RoomKind.R5_PRAYER_HALL
-                || kind == RoomKind.EVENT_CHAMBER;
+                || kind == RoomKind.EVENT_CHAMBER || kind == RoomKind.R4_FREIGHT_SHAFT;
+    }
+
+    /**
+     * S29 VAULT 种子轮换：50% 走既有 R2 过载供能室，50% 走 R4 运输井。
+     * 该判别只影响 {@link #resolveSiteKind} 与 {@link #freightSpec}，绝不改 forSite(VAULT)。
+     */
+    public static boolean vaultUsesFreightShaft(long seed) {
+        return (mix(seed ^ 0x1F83D9ABFB41BD6BL) & 1L) != 0L;
+    }
+
+    /** S29 正式试炼的房间类型解析；VAULT 可按 seed 切换 R2 / R4，其余委托 forSite。 */
+    public static RoomKind resolveSiteKind(TrialRun.Room site, long seed) {
+        Objects.requireNonNull(site, "site");
+        if (site == TrialRun.Room.VAULT) {
+            return vaultUsesFreightShaft(seed) ? RoomKind.R4_FREIGHT_SHAFT : RoomKind.R2_POWER;
+        }
+        return forSite(site);
     }
 
     // ------------------------------------------------------------ 清场边界
@@ -241,6 +262,169 @@ public final class RoomPlan {
     public static final Anchor EVENT_OPTION_3C = new Anchor(5, 65, -2, 2);
     public static final Point EVENT_AMBUSH_POINT = new Point(0.5D, 65.0D, -6.5D);
 
+    // ------------------------------------------------------------ R4 崩塌式运输井冻结锚点
+
+    /** 三处白名单预设脆弱结构（索引即 visualFlags 中的 breakableIndex）。 */
+    public static final Anchor R4_BREAK_WEST = new Anchor(-8, 65, 1, 1);
+    public static final Anchor R4_BREAK_EAST = new Anchor(8, 65, 1, 3);
+    public static final Anchor R4_BREAK_NORTH = new Anchor(0, 65, -7, 2);
+    public static final List<Anchor> R4_BREAKABLES = List.of(
+            R4_BREAK_WEST, R4_BREAK_EAST, R4_BREAK_NORTH);
+
+    /** 三处临时资源点：中心初始可抢，西 / 东分别绑定破坏索引 0 / 1。 */
+    public static final Anchor R4_CACHE_CENTER = new Anchor(0, 65, 3, 2);
+    public static final Anchor R4_CACHE_WEST = new Anchor(-11, 65, 1, 1);
+    public static final Anchor R4_CACHE_EAST = new Anchor(11, 65, 1, 3);
+    public static final List<Anchor> R4_CACHES = List.of(
+            R4_CACHE_CENTER, R4_CACHE_WEST, R4_CACHE_EAST);
+
+    public static final Point R4_BREAKER = new Point(0.5D, 65.0D, -2.5D);
+    public static final Point R4_SCAVENGER = new Point(4.5D, 65.0D, 4.5D);
+    public static final Point R4_STRIKER = new Point(-4.5D, 65.0D, -3.5D);
+    public static final Point R4_ARCHER = new Point(0.5D, 71.0D, -10.5D);
+
+    /** S29 纯逻辑 BFS 图节点：8 个永备核心点 + 3 个可选白名单捷径。 */
+    public enum R4Node {
+        SPAWN,
+        FLOOR_CENTER,
+        MAIN_STAIR_WEST,
+        MAIN_STAIR_EAST,
+        MID_WEST,
+        MID_EAST,
+        UPPER_NORTH,
+        NORTH_EXIT,
+        WEST_SHORTCUT,
+        EAST_SHORTCUT,
+        NORTH_RAMP
+    }
+
+    /**
+     * 白名单脆弱结构的绝对方块坐标。列表只包含结构本体，不含任何永久主路 / 楼梯 /
+     * 出生点 / 出口；破坏后仅改变预设通行与解封状态，不触发原版自由爆炸。
+     */
+    public static List<int[]> r4BreakableBlocks(int breakableIndex) {
+        List<int[]> out = new ArrayList<>();
+        switch (breakableIndex) {
+            case 0 -> {
+                // 西翼脆弱货舱隔墙：x=-8，y=65..69，z=0..2。
+                for (int y = 65; y <= 69; y++) {
+                    for (int z = 0; z <= 2; z++) {
+                        out.add(new int[]{-8, y, z});
+                    }
+                }
+            }
+            case 1 -> {
+                // 东翼脆弱封存板：x=8，y=65..69，z=0..2。
+                for (int y = 65; y <= 69; y++) {
+                    for (int z = 0; z <= 2; z++) {
+                        out.add(new int[]{8, y, z});
+                    }
+                }
+            }
+            case 2 -> {
+                // 北侧上层高台脆弱支撑：x=-1..1，z=-7，y=65..70。
+                for (int y = 65; y <= 70; y++) {
+                    for (int x = -1; x <= 1; x++) {
+                        out.add(new int[]{x, y, -7});
+                    }
+                }
+            }
+            default -> {
+                // 未知索引返回空表，不产生任何可破坏方块。
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * 永久保护区：南出生点、北出口、中央主干道、西 / 东两条永备主楼梯与上层北廊。
+     * 白名单破拆列表必须与这里零交集（单测逐块验证）。
+     */
+    public static boolean isProtectedR4Cell(int x, int y, int z) {
+        // 南出生点整块安全区。
+        if (x >= -2 && x <= 2 && y >= 65 && y <= 70 && z >= 8 && z <= 14) {
+            return true;
+        }
+        // 北出口 / 光门前的永久安全区。
+        if (x >= -2 && x <= 2 && y >= 65 && y <= 72 && z >= -15 && z <= -12) {
+            return true;
+        }
+        // 中央主干道（刻意在 z=-7 前断开，让北侧支撑成为唯一可破拆点）。
+        if (x >= -2 && x <= 2 && y >= 65 && y <= 66 && z >= -6 && z <= 7) {
+            return true;
+        }
+        // 西 / 东两条永久安全主楼梯（贯穿 floor→mid→upper）。
+        boolean westStair = x >= -14 && x <= -12;
+        boolean eastStair = x >= 12 && x <= 14;
+        if ((westStair || eastStair) && y >= 65 && y <= 72 && z >= -5 && z <= 7) {
+            return true;
+        }
+        // 上层北廊：通往 NORTH_EXIT 的永备连接段（位于北侧支撑之前）。
+        return x >= -2 && x <= 2 && y >= 65 && y <= 72 && z >= -11 && z <= -8;
+    }
+
+    /**
+     * 2^3=8 种破拆掩码下的 BFS 连通性证明器。永远从 SPAWN 出发，要求 8 个
+     * 核心节点全部可达（因此必然可达 NORTH_EXIT）；3 个捷径只在对应 bit 打开时存在。
+     *
+     * @param brokenMask bit0=西捷径、bit1=东捷径、bit2=北碎石坡（0..7）
+     */
+    public static boolean r4NavigableUnderMask(int brokenMask) {
+        int mask = brokenMask & 0b111;
+        R4Node[] nodes = R4Node.values();
+        List<List<R4Node>> graph = new ArrayList<>(nodes.length);
+        for (int i = 0; i < nodes.length; i++) {
+            graph.add(new ArrayList<>());
+        }
+        connect(graph, R4Node.SPAWN, R4Node.FLOOR_CENTER);
+        connect(graph, R4Node.FLOOR_CENTER, R4Node.MAIN_STAIR_WEST);
+        connect(graph, R4Node.FLOOR_CENTER, R4Node.MAIN_STAIR_EAST);
+        connect(graph, R4Node.MAIN_STAIR_WEST, R4Node.MID_WEST);
+        connect(graph, R4Node.MAIN_STAIR_EAST, R4Node.MID_EAST);
+        connect(graph, R4Node.MID_WEST, R4Node.UPPER_NORTH);
+        connect(graph, R4Node.MID_EAST, R4Node.UPPER_NORTH);
+        connect(graph, R4Node.UPPER_NORTH, R4Node.NORTH_EXIT);
+        if ((mask & (1 << 0)) != 0) {
+            connect(graph, R4Node.FLOOR_CENTER, R4Node.WEST_SHORTCUT);
+            connect(graph, R4Node.WEST_SHORTCUT, R4Node.MID_WEST);
+        }
+        if ((mask & (1 << 1)) != 0) {
+            connect(graph, R4Node.FLOOR_CENTER, R4Node.EAST_SHORTCUT);
+            connect(graph, R4Node.EAST_SHORTCUT, R4Node.MID_EAST);
+        }
+        if ((mask & (1 << 2)) != 0) {
+            connect(graph, R4Node.FLOOR_CENTER, R4Node.NORTH_RAMP);
+            connect(graph, R4Node.NORTH_RAMP, R4Node.UPPER_NORTH);
+        }
+
+        boolean[] visited = new boolean[nodes.length];
+        ArrayDeque<R4Node> queue = new ArrayDeque<>();
+        visited[R4Node.SPAWN.ordinal()] = true;
+        queue.add(R4Node.SPAWN);
+        while (!queue.isEmpty()) {
+            R4Node at = queue.removeFirst();
+            for (R4Node next : graph.get(at.ordinal())) {
+                if (!visited[next.ordinal()]) {
+                    visited[next.ordinal()] = true;
+                    queue.addLast(next);
+                }
+            }
+        }
+        for (R4Node required : List.of(R4Node.SPAWN, R4Node.FLOOR_CENTER,
+                R4Node.MAIN_STAIR_WEST, R4Node.MAIN_STAIR_EAST, R4Node.MID_WEST,
+                R4Node.MID_EAST, R4Node.UPPER_NORTH, R4Node.NORTH_EXIT)) {
+            if (!visited[required.ordinal()]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void connect(List<List<R4Node>> graph, R4Node a, R4Node b) {
+        graph.get(a.ordinal()).add(b);
+        graph.get(b.ordinal()).add(a);
+    }
+
     // ------------------------------------------------------------ Spec
 
     /**
@@ -271,6 +455,11 @@ public final class RoomPlan {
      */
     public static Spec eventSpec(long seed) {
         return new Spec(TrialRun.Room.NEST, seed, RoomKind.EVENT_CHAMBER);
+    }
+
+    /** S29 R4 运输井：保留 VAULT 站点名，但显式覆盖 RoomKind 为 R4_FREIGHT_SHAFT。 */
+    public static Spec freightSpec(long seed) {
+        return new Spec(TrialRun.Room.VAULT, seed, RoomKind.R4_FREIGHT_SHAFT);
     }
 
     // ------------------------------------------------------------ 确定性布局
@@ -323,6 +512,15 @@ public final class RoomPlan {
         return candidate;
     }
 
+    /** 调试房 {@code /ew debug room r4} 默认 seed：第一个会走 R4 的 VAULT 确定性种子。 */
+    public static long r4DebugSeed() {
+        long candidate = 0L;
+        while (!vaultUsesFreightShaft(candidate)) {
+            candidate++;
+        }
+        return candidate;
+    }
+
     /**
      * R5 默认波次（已按进度应用 S27 变体曲线）。两名 M6_ERODER 中最多替换一只，
      * 至少留一只原版教学样本；M9 与 M4_OVERDRAFT 不参与变体。
@@ -335,6 +533,21 @@ public final class RoomPlan {
         }
         List<EnemyKind> resolved = EnemyProfile.applyVariantCurve(kinds, actProgress01, seed);
         List<Spawn> out = new java.util.ArrayList<>(base.size());
+        for (int i = 0; i < base.size(); i++) {
+            out.add(new Spawn(resolved.get(i), base.get(i).at()));
+        }
+        return List.copyOf(out);
+    }
+
+    /** R4 波次：高台 M7 走通用变体曲线，M10/M11/M3 原型不变。 */
+    public static List<Spawn> r4Spawns(long seed, double actProgress01) {
+        List<Spawn> base = spawns(RoomKind.R4_FREIGHT_SHAFT);
+        List<EnemyKind> kinds = new ArrayList<>(base.size());
+        for (Spawn spawn : base) {
+            kinds.add(spawn.kind());
+        }
+        List<EnemyKind> resolved = EnemyProfile.applyVariantCurve(kinds, actProgress01, seed);
+        List<Spawn> out = new ArrayList<>(base.size());
         for (int i = 0; i < base.size(); i++) {
             out.add(new Spawn(resolved.get(i), base.get(i).at()));
         }
@@ -372,6 +585,7 @@ public final class RoomPlan {
                     R3_M12_TERMINAL.x(), R3_M12_TERMINAL.y(), R3_M12_TERMINAL.z(),
                     R3_M12_TERMINAL.facingOrdinal(), r3TerminalIsMimic(seed)));
             case R5_PRAYER_HALL, EVENT_CHAMBER -> List.of();
+            case R4_FREIGHT_SHAFT -> List.of();
             case LEGACY -> List.of();
         };
     }
@@ -407,6 +621,11 @@ public final class RoomPlan {
                     new Spawn(EnemyKind.M6_ERODER, R5_ERODER_A),
                     new Spawn(EnemyKind.M6_ERODER, R5_ERODER_B));
             case EVENT_CHAMBER -> eventSpawns();
+            case R4_FREIGHT_SHAFT -> List.of(
+                    new Spawn(EnemyKind.M10_BREAKER, R4_BREAKER),
+                    new Spawn(EnemyKind.M11_SCAVENGER, R4_SCAVENGER),
+                    new Spawn(EnemyKind.M3_STRIKER, R4_STRIKER),
+                    new Spawn(EnemyKind.M7_ARCHER, R4_ARCHER));
             case LEGACY -> List.of();
         };
     }

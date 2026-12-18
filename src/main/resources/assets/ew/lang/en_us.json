@@ -296,6 +296,8 @@
   "entity.ew.trial_humanoid.m6_eroder": "Sanity-Eroding Acolyte",
   "entity.ew.trial_humanoid.m6_hollow": "Destroyer Shell — Hollow Scythe",
   "entity.ew.trial_humanoid.m9_sufferer": "Believer Shell — Sufferer",
+  "entity.ew.trial_humanoid.m10_breaker": "Destroyer Shell — Demolisher",
+  "entity.ew.trial_humanoid.m11_scavenger": "Opportunist Shell — Scavenger",
 
   "ew.event.overdraft.title": "Overdraft Credit",
   "ew.event.overdraft.prompt": "An open overdraft credit channel hums inside the terminal.",

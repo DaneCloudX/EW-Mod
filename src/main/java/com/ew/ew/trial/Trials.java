@@ -72,6 +72,8 @@ public final class Trials {
     private boolean roar;
     /** S28：独立跨房事件状态，随本次 Trials 生命周期释放；不改 TrialRun / RunProfile。 */
     private final RunEventState eventState = new RunEventState();
+    /** S29：四流派构筑，随本次 Trials 生命周期释放；不写 TrialRun / RunProfile。 */
+    private final RunBuildState buildState = new RunBuildState();
     /** 当前正在打的是 2→3 之间的事件转场房（run.site 仍是选定的第 3 战斗房）。 */
     private boolean eventInterludeRunning;
     private Trials(ServerPlayer p,ServerLevel level) {
@@ -238,11 +240,13 @@ public final class Trials {
         wave.clear();
         eventInterludeRunning=false;
         if(!player.teleportTo(arena,RoomPlan.SPAWN_X,RoomPlan.SPAWN_Y,RoomPlan.SPAWN_Z,Set.of(),RoomPlan.SPAWN_YAW,0,true)){run.fail();return;}
-        if(RoomPlan.usesDevices(RoomPlan.forSite(run.site()))){
-            var spec=new RoomPlan.Spec(run.site(),seed);
+        RoomPlan.RoomKind siteKind=RoomPlan.resolveSiteKind(run.site(),seed);
+        if(RoomPlan.usesDevices(siteKind)){
+            var spec=new RoomPlan.Spec(run.site(),seed,siteKind);
             roomRuntime=RoomRuntime.create(arena,spec,player);
             roomRuntime.setActProgress01(roomProgress01());
             roomRuntime.setEventState(eventState);
+            roomRuntime.setBuildState(buildState);
             com.ew.ew.trial.room.RoomBuilder.buildRoom(arena,spec,roomRuntime.devices().views());
             roomRuntime.spawnWave();
             roomRuntime.sendSnapshot(player);
@@ -328,6 +332,9 @@ public final class Trials {
             return "中断三座祷告祭坛（"+roomRuntime.devices().disruptedPrayerAltars()
                 +"/"+roomRuntime.devices().totalPrayerAltars()+"）· 清光敌人不会通关";
         }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.R4_FREIGHT_SHAFT){
+            return "击杀全部敌人通关 · 引导崩解者砸开白名单结构可解封资源点";
+        }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
             int done=0;
             for(var v:roomRuntime.devices().views())
@@ -344,9 +351,10 @@ public final class Trials {
     private int pick(int index){
         var g=run.pick(index);
         if(g==null) return say(player,"现在不能选择奖励");
+        buildState.applyGift(g);
         if(g==SPRING) player.heal(8);
         if(g==SURGE) PlayerStats.addMana(player,40);
-        say(player,"获得 "+g.text);
+        say(player,"获得 "+g.text+" · 构筑 "+buildState.summary());
         doorReady=ticks+12;
         terminals();
         return status();
@@ -372,6 +380,7 @@ public final class Trials {
         eventInterludeRunning=true;
         RoomPlan.Spec spec=RoomPlan.eventSpec(seed);
         roomRuntime=RoomRuntime.createEvent(arena,seed,player,kind,eventState);
+        roomRuntime.setBuildState(buildState);
         com.ew.ew.trial.room.RoomBuilder.buildRoom(arena,spec,roomRuntime.devices().views());
         roomRuntime.spawnWave();
         roomRuntime.sendSnapshot(player);
@@ -383,6 +392,7 @@ public final class Trials {
         wave.clear();
         clearStaleEnemies();
         eventState.reset();
+        buildState.reset();
         eventInterludeRunning=false;
         current=null;
     }
@@ -423,7 +433,8 @@ public final class Trials {
             return;
         }
         if(ticks%20==0){
-            double regen=run.regen()+eventState.extraManaRegenPerSecond();
+            double regen=run.regen()+eventState.extraManaRegenPerSecond()
+                +buildState.extraManaRegenPerSecond();
             if(regen>0) PlayerStats.addMana(player,regen);
         }
         if(run.phase()!=FIGHT){
@@ -472,8 +483,12 @@ public final class Trials {
         if(run.phase()==WON) finish("通关");
         else {
             if(run.healOnClear()>0)player.heal(run.healOnClear());
+            float buildClearHealth=buildState.clearBonusHealth();
+            if(buildClearHealth>0) player.heal(buildClearHealth);
             if(run.manaOnClear()>0)PlayerStats.addMana(player,run.manaOnClear());
             if(eventClearMana>0)PlayerStats.addMana(player,eventClearMana);
+            double buildClearSanity=buildState.clearBonusSanity();
+            if(buildClearSanity>0) PlayerStats.addSanity(player,buildClearSanity);
             if(run.room()>1)say(player,"清场 · "+run.site().description());
             terminals();
             status();
@@ -487,6 +502,11 @@ public final class Trials {
         if(roomRuntime.kind()==RoomPlan.RoomKind.R5_PRAYER_HALL){
             return head+"  祭坛 "+roomRuntime.devices().disruptedPrayerAltars()
                 +"/"+roomRuntime.devices().totalPrayerAltars()+"  敌人 "+roomRuntime.wave().size()
+                +"  剩余 "+((18000-ticks)/20)+" 秒";
+        }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.R4_FREIGHT_SHAFT){
+            return head+"  结构 "+roomRuntime.devices().brokenStructureCount()
+                +"/"+roomRuntime.devices().totalBreakableCount()+"  敌人 "+roomRuntime.wave().size()
                 +"  剩余 "+((18000-ticks)/20)+" 秒";
         }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
@@ -516,6 +536,10 @@ public final class Trials {
             double debugOutgoing=TrialDebug.debugOutgoingDamageMultiplier(
                 attacker,e.getEntity(),isSpellDamage(e));
             if(debugOutgoing!=1.0D) e.setNewDamage((float)(e.getNewDamage()*debugOutgoing));
+            if(isSpellDamage(e)){
+                float refund=TrialDebug.debugSpellHitManaRefund(attacker,e.getEntity());
+                if(refund>0.0F) PlayerStats.addMana(attacker,refund);
+            }
         }
         var t=current;
         // S27：LivingDamageEvent.Pre 先于伤害落实转发误伤被动人形；RoomRuntime 内部另有
@@ -530,12 +554,28 @@ public final class Trials {
         if(t==null || e.getEntity().level()!=t.arena) return;
         if(e.getEntity()==t.player){
             e.setNewDamage(e.getNewDamage()*t.run.incoming()
-                *t.eventState.incomingDamageMultiplier());
+                *t.eventState.incomingDamageMultiplier()
+                *t.buildState.incomingDamageMultiplier());
             if(t.roomRuntime!=null) t.roomRuntime.onPlayerDamaged(t.player);
         }
-        if(e.getSource().getEntity()==t.player && t.isWaveMob(e.getEntity()))
-            e.setNewDamage(e.getNewDamage()*t.run.outgoing()
-                *t.eventState.outgoingDamageMultiplier(isSpellDamage(e)));
+        if(e.getSource().getEntity()==t.player && t.isWaveMob(e.getEntity())){
+            boolean spell=isSpellDamage(e);
+            double sanityRatio=PlayerStats.sanity(t.player)
+                /Math.max(1.0E-9D,com.ew.ew.config.EWConfig.SANITY_MAX.get());
+            double outgoing=t.run.outgoing()
+                *t.eventState.outgoingDamageMultiplier(spell)
+                *t.buildState.lowSanityDamageMultiplier(sanityRatio);
+            if(!spell){
+                boolean punishable = e.getEntity() instanceof TrialHumanoid target
+                    && target.isPunishable();
+                outgoing*=t.buildState.meleeDamageMultiplier(punishable);
+            }
+            e.setNewDamage((float)(e.getNewDamage()*outgoing));
+            if(spell){
+                float refund=t.buildState.spellHitManaRefund();
+                if(refund>0.0F) PlayerStats.addMana(t.player,refund);
+            }
+        }
     }
     private static boolean isSpellDamage(LivingDamageEvent.Pre e){
         return e.getSource().getDirectEntity() instanceof SpellBolt;
@@ -591,5 +631,5 @@ public final class Trials {
         if(e.getLevel() instanceof ServerLevel level && level.dimension()==DIM) e.setCanceled(true);
     }
     @SubscribeEvent public static void stop(ServerStoppedEvent e){current=null;TrialDebug.resetDebugRoom();
-        TrialDebug.resetDebugEventState();}
+        TrialDebug.resetDebugEventState();TrialDebug.resetDebugBuildState();}
 }
