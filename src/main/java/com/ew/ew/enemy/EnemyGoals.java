@@ -182,6 +182,7 @@ public final class EnemyGoals {
                 case M9_SUFFERER -> tickSufferer(target);
                 case M10_BREAKER -> tickBreaker(target);
                 case M11_SCAVENGER -> tickScavenger(target);
+                case M8_ANALYZER -> tickAnalyzer(target);
                 default -> {
                     // 无动作的种类会落到这里（目前十七种都已覆盖）。
                 }
@@ -709,6 +710,65 @@ public final class EnemyGoals {
         private void stutterSound() {
             float pitch = 0.5F + this.mob.getRandom().nextFloat() * 0.7F;
             this.mob.enemySound(SoundEvents.NOTE_BLOCK_BIT.value(), 0.5F, pitch);
+        }
+
+        /**
+         * S30 M8 解析者：保持 7..13 格，20t ANALYZER_CAST 后发紫阶 5.0 SpellBolt，
+         * 随后 24t 冷却；近身沉稳后撤，0.6 MP/t 自然回蓝由 TrialHumanoid 结算。
+         */
+        private void tickAnalyzer(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.setHyperArmor(false);
+            this.mob.getLookControl().setLookAt(target, 25.0F, 20.0F);
+            if (brain.pose() == CombatPose.ANALYZER_CAST) {
+                this.mob.getNavigation().stop();
+                if (!brain.windupFinished(p.windupTicks())) {
+                    return;
+                }
+                EnemyVitals.CastQuote quote = this.mob.vitals().cast(
+                        p.castManaCost(), p.tierCap(), false);
+                if (quote.allowed()) {
+                    this.mob.castBoltAt(target);
+                }
+                brain.setAttackCooldown(p.cooldownTicks());
+                brain.setPose(CombatPose.IDLE);
+                return;
+            }
+
+            if (brain.pose() != CombatPose.IDLE) {
+                brain.setPose(CombatPose.IDLE);
+            }
+            double d = dist(target);
+            if (d < 7.0D) {
+                Vec3 away = this.mob.position().subtract(target.position());
+                if (away.lengthSqr() < 1.0E-4D) {
+                    away = new Vec3(1.0D, 0.0D, 0.0D);
+                }
+                away = away.normalize().scale(6.0D);
+                this.mob.getNavigation().moveTo(this.mob.getX() + away.x, this.mob.getY(),
+                        this.mob.getZ() + away.z, 1.15D);
+                return;
+            }
+            if (d > 13.0D) {
+                if (this.repathIn > 0) {
+                    this.repathIn--;
+                } else {
+                    this.repathIn = 5;
+                    this.mob.getNavigation().moveTo(target, 1.0D);
+                }
+            } else {
+                this.mob.getNavigation().stop();
+            }
+            if (brain.attackCooldown() == 0 && d >= 7.0D && d <= p.castRange()) {
+                EnemyVitals.CastQuote preview = this.mob.vitals().quote(
+                        p.castManaCost(), p.tierCap(), false);
+                if (preview.allowed()) {
+                    this.mob.getNavigation().stop();
+                    brain.forcePose(CombatPose.ANALYZER_CAST);
+                    this.mob.enemySound(SoundEvents.EVOKER_CAST_SPELL, 0.55F, 1.15F);
+                }
+            }
         }
 
         // -------------------------------------------------------- 6. M5 圣典辅策体

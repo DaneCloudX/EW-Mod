@@ -18,12 +18,16 @@ import java.util.Set;
  */
 public final class RunEventState {
 
-    /** S28 四类事件；id 是调试命令 / 文本展示用的稳定字符串。 */
+    /** S30 起全部 8 个世界观事件房；ordinal 0..7 恰好装入 4-bit 事件 flags。 */
     public enum EventKind {
         OVERDRAFT_CREDIT("overdraft", 2),
         ANOMALY_OBSERVATION("observe", 2),
         LAST_CAST("last_cast", 2),
-        OBSERVATION_EXPERIMENT("experiment", 3);
+        OBSERVATION_EXPERIMENT("experiment", 3),
+        CONTAINMENT_TEST("containment", 2),
+        RESOURCE_REDIRECT("redirect", 2),
+        INCOMPLETE_RECORD("record", 3),
+        FAULTY_SUPPLY("supply", 3);
 
         private final String id;
         private final int optionCount;
@@ -67,6 +71,14 @@ public final class RunEventState {
         }
     }
 
+    /** 事件房伏击战类型；都是同一套“击杀后 completeAmbush 结算”机制。 */
+    public enum AmbushKind {
+        NONE,
+        HALF_FERAL,
+        FULL_FERAL,
+        ENRAGED_DISGUISED
+    }
+
     /**
      * 一次抉择对外携带的立即效果。纯数学，不直接触碰玩家：
      * manaGain 为 MP 增量，healthGain 为 HP 增量，sanityMultiplier 为当前理智倍率；
@@ -83,18 +95,36 @@ public final class RunEventState {
             double sanityMultiplier,
             double sanityCap,
             boolean alreadyResolved,
-            boolean ambushFeralPending
+            boolean ambushFeralPending,
+            AmbushKind ambushKind,
+            int buildRankGain
     ) {
+        /** S28 兼容构造：旧布尔只代表半血 FERAL；新事件用完整 AmbushKind 构造。 */
+        public Resolution(EventKind kind, int optionIndex, double manaGain, double healthGain,
+                          double sanityMultiplier, double sanityCap, boolean alreadyResolved,
+                          boolean ambushFeralPending) {
+            this(kind, optionIndex, manaGain, healthGain, sanityMultiplier, sanityCap,
+                    alreadyResolved, ambushFeralPending,
+                    ambushFeralPending ? AmbushKind.HALF_FERAL : AmbushKind.NONE, 0);
+        }
+
         public Resolution {
             sanityMultiplier = Double.isFinite(sanityMultiplier)
                     ? Math.max(0.0D, sanityMultiplier) : 1.0D;
             if (Double.isNaN(sanityCap)) {
                 sanityCap = Double.POSITIVE_INFINITY;
             }
+            if (ambushKind == null) {
+                ambushKind = ambushFeralPending ? AmbushKind.HALF_FERAL : AmbushKind.NONE;
+            }
+            ambushFeralPending = ambushKind == AmbushKind.HALF_FERAL
+                    || ambushKind == AmbushKind.FULL_FERAL;
+            buildRankGain = Math.max(0, buildRankGain);
         }
 
         public boolean hasImmediateEffect() {
-            return manaGain != 0.0D || healthGain != 0.0D || sanityMultiplier != 1.0D;
+            return manaGain != 0.0D || healthGain != 0.0D || sanityMultiplier != 1.0D
+                    || buildRankGain > 0;
         }
 
         /** 按当前理智应用倍率与可选上限（仅算术，不含 PlayerStats clamp）。 */
@@ -111,7 +141,7 @@ public final class RunEventState {
 
         public static Resolution noop(EventKind kind, int optionIndex, boolean alreadyResolved) {
             return new Resolution(kind, optionIndex, 0.0D, 0.0D, 1.0D,
-                    Double.POSITIVE_INFINITY, alreadyResolved, false);
+                    Double.POSITIVE_INFINITY, alreadyResolved, false, AmbushKind.NONE, 0);
         }
     }
 
@@ -139,7 +169,8 @@ public final class RunEventState {
     private EventKind offeredKind;
     private boolean interludeOffered;
     private boolean interludeActive;
-    private boolean lastCastAmbushPending;
+    private AmbushKind ambushKind = AmbushKind.NONE;
+    private EventKind ambushSource;
 
     // ------------------------------------------------------------ 生命周期
 
@@ -171,7 +202,8 @@ public final class RunEventState {
         this.offeredKind = kind;
         this.interludeOffered = true;
         this.interludeActive = true;
-        this.lastCastAmbushPending = false;
+        this.ambushKind = AmbushKind.NONE;
+        this.ambushSource = null;
         return kind;
     }
 
@@ -183,9 +215,19 @@ public final class RunEventState {
         return kind != null && resolvedKinds.contains(kind);
     }
 
-    /** LAST_CAST 选 A 后、击杀伏击者之前为 true。 */
+    /** 任一半血/满血 FERAL 伏击待击杀时为 true；FAULTY_SUPPLY 的 DISGUISED 走 ambushKind。 */
     public boolean spawnAmbushFeral() {
-        return lastCastAmbushPending;
+        return this.ambushKind == AmbushKind.HALF_FERAL
+                || this.ambushKind == AmbushKind.FULL_FERAL;
+    }
+
+    /** S30 通用伏击读数：NONE / HALF_FERAL / FULL_FERAL / ENRAGED_DISGUISED。 */
+    public AmbushKind ambushKind() {
+        return this.ambushKind;
+    }
+
+    public EventKind ambushSource() {
+        return this.ambushSource;
     }
 
     /**
@@ -211,7 +253,8 @@ public final class RunEventState {
         double health = 0.0D;
         double sanityMult = 1.0D;
         double sanityCap = Double.POSITIVE_INFINITY;
-        boolean ambush = false;
+        AmbushKind ambushKind = AmbushKind.NONE;
+        int buildRankGain = 0;
 
         switch (kind) {
             case OVERDRAFT_CREDIT -> {
@@ -235,8 +278,9 @@ public final class RunEventState {
             }
             case LAST_CAST -> {
                 if (optionIndex == 0) {
-                    this.lastCastAmbushPending = true;
-                    ambush = true;
+                    this.ambushKind = AmbushKind.HALF_FERAL;
+                    this.ambushSource = EventKind.LAST_CAST;
+                    ambushKind = AmbushKind.HALF_FERAL;
                 } else {
                     mana = 30.0D;
                     sanityMult = 1.10D;
@@ -255,23 +299,92 @@ public final class RunEventState {
                     health = 4.0D;
                 }
             }
+            case CONTAINMENT_TEST -> {
+                if (optionIndex == 0) {
+                    this.ambushKind = AmbushKind.FULL_FERAL;
+                    this.ambushSource = EventKind.CONTAINMENT_TEST;
+                    ambushKind = AmbushKind.FULL_FERAL;
+                } else {
+                    sanityMult = 1.12D;
+                }
+            }
+            case RESOURCE_REDIRECT -> {
+                if (optionIndex == 0) {
+                    health = 10.0D;
+                    mana = 50.0D;
+                    sanityMult = 1.15D;
+                } else {
+                    pending.allDamageMult = 1.20F;
+                    pending.incomingDamageMult = 0.85F;
+                    pending.extraManaRegenPerSec = 2.0D;
+                }
+            }
+            case INCOMPLETE_RECORD -> {
+                if (optionIndex == 0) {
+                    mana = 35.0D;
+                    sanityMult = 1.15D;
+                    pending.forcedAnomalyReveal = true;
+                    buildRankGain = 1;
+                } else if (optionIndex == 1) {
+                    sanityMult = 0.90D;
+                } else {
+                    mana = 20.0D;
+                }
+            }
+            case FAULTY_SUPPLY -> {
+                if (optionIndex == 0) {
+                    this.ambushKind = AmbushKind.ENRAGED_DISGUISED;
+                    this.ambushSource = EventKind.FAULTY_SUPPLY;
+                    ambushKind = AmbushKind.ENRAGED_DISGUISED;
+                } else if (optionIndex == 1) {
+                    mana = 45.0D;
+                    health = 6.0D;
+                    sanityMult = 1.10D;
+                } else {
+                    mana = 25.0D;
+                    pending.extraManaRegenPerSec = 2.0D;
+                }
+            }
         }
         return new Resolution(kind, optionIndex, mana, health, sanityMult, sanityCap,
-                false, ambush);
+                false, false, ambushKind, buildRankGain);
     }
 
     /**
-     * LAST_CAST 选 A 的伏击击杀结算：立即 +6 HP，并写入下一战斗房 allDamageMult=1.30。
-     * 重复调用返回 alreadyResolved=true 的中性结果，不重复治疗 / 叠乘。
+     * S30 共用伏击击杀结算：按当前 AmbushKind 一次性授予击杀后奖励与下一战斗房修正。
+     * 重复调用返回 alreadyResolved=true 中性结果，不重复治疗 / 叠乘 / 发流派等级。
      */
-    public Resolution completeLastCastAmbush() {
-        if (!lastCastAmbushPending) {
-            return Resolution.noop(EventKind.LAST_CAST, 0, true);
+    public Resolution completeAmbush() {
+        AmbushKind kind = this.ambushKind;
+        EventKind source = this.ambushSource;
+        if (kind == AmbushKind.NONE) {
+            return Resolution.noop(source == null ? EventKind.LAST_CAST : source, 0, true);
         }
-        lastCastAmbushPending = false;
-        pending.allDamageMult = 1.30F;
-        return new Resolution(EventKind.LAST_CAST, 0, 0.0D, 6.0D, 1.0D,
-                Double.POSITIVE_INFINITY, false, false);
+        this.ambushKind = AmbushKind.NONE;
+        this.ambushSource = null;
+        return switch (kind) {
+            case HALF_FERAL -> {
+                pending.allDamageMult = 1.30F;
+                yield new Resolution(EventKind.LAST_CAST, 0, 0.0D, 6.0D, 1.0D,
+                        Double.POSITIVE_INFINITY, false, false, AmbushKind.NONE, 0);
+            }
+            case FULL_FERAL -> {
+                pending.allDamageMult = 1.35F;
+                yield new Resolution(EventKind.CONTAINMENT_TEST, 0, 40.0D, 8.0D, 1.0D,
+                        Double.POSITIVE_INFINITY, false, false, AmbushKind.NONE, 1);
+            }
+            case ENRAGED_DISGUISED -> {
+                pending.allDamageMult = 1.25F;
+                yield new Resolution(EventKind.FAULTY_SUPPLY, 0, 40.0D, 0.0D, 1.0D,
+                        Double.POSITIVE_INFINITY, false, false, AmbushKind.NONE, 0);
+            }
+            default -> Resolution.noop(EventKind.LAST_CAST, 0, true);
+        };
+    }
+
+    /** S28 兼容别名：实际走统一的 completeAmbush()。 */
+    public Resolution completeLastCastAmbush() {
+        return completeAmbush();
     }
 
     /**
@@ -302,7 +415,8 @@ public final class RunEventState {
         this.offeredKind = null;
         this.interludeOffered = false;
         this.interludeActive = false;
-        this.lastCastAmbushPending = false;
+        this.ambushKind = AmbushKind.NONE;
+        this.ambushSource = null;
     }
 
     // ------------------------------------------------------------ 只读战斗修正

@@ -13,8 +13,11 @@ import com.ew.ew.trial.Trials;
 import com.ew.ew.trial.room.RoomBuilder;
 import com.ew.ew.trial.room.RoomPlan;
 import com.ew.ew.trial.room.RoomRuntime;
+import com.ew.ew.trial.room.RoomDevices;
+import com.ew.ew.trial.room.ThreatBudget;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.arguments.LongArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -31,6 +34,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.UUID;
@@ -94,6 +99,9 @@ public final class TrialDebug {
                 .then(Commands.literal("pair9").executes(ctx ->
                         pair(ctx, EnemyKind.M10_BREAKER, EnemyKind.M11_SCAVENGER,
                                 "崩解者 + 拾取者", 6.0D)))
+                .then(Commands.literal("pair10").executes(ctx ->
+                        pair(ctx, EnemyKind.M8_ANALYZER, EnemyKind.M13_WARDEN,
+                                "解析者 + 长剑监察体", 6.0D)))
                 .then(Commands.literal("ward").executes(ctx ->
                         pair(ctx, EnemyKind.PASSIVE_PATIENT, EnemyKind.M1_DISGUISED,
                                 "静默病患 + 伪装清醒体", 8.0D)))
@@ -135,6 +143,11 @@ public final class TrialDebug {
                         .then(Commands.argument("seed", LongArgumentType.longArg())
                                 .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R4_FREIGHT_SHAFT,
                                         LongArgumentType.getLong(ctx, "seed")))))
+                .then(Commands.literal("r6")
+                        .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R6_COGNITION_CORRIDOR))
+                        .then(Commands.argument("seed", LongArgumentType.longArg())
+                                .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R6_COGNITION_CORRIDOR,
+                                        LongArgumentType.getLong(ctx, "seed")))))
                 .then(Commands.literal("clear").executes(TrialDebug::clearRoom));
     }
 
@@ -166,6 +179,102 @@ public final class TrialDebug {
                 .then(Commands.literal("clear").executes(ctx -> clearBuild(ctx)));
     }
 
+    /** S30：/ew ping <target|mutation|device>（根命令，普通玩家可用）。 */
+    public static LiteralArgumentBuilder<CommandSourceStack> pingNode() {
+        return Commands.literal("ping")
+                .then(Commands.argument("kind", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            for (RoomDevices.PingKind kind : RoomDevices.PingKind.values()) {
+                                builder.suggest(kind.id());
+                            }
+                            return builder.buildFuture();
+                        })
+                        .executes(TrialDebug::scoutPing));
+    }
+
+    /** S30：/ew debug budget <1..64> 只读输出 ThreatBudget.Plan。 */
+    public static LiteralArgumentBuilder<CommandSourceStack> budgetNode() {
+        return Commands.literal("budget")
+                .then(Commands.argument("teamSize", IntegerArgumentType.integer(1, 64))
+                        .executes(ctx -> {
+                            int size = IntegerArgumentType.getInteger(ctx, "teamSize");
+                            ThreatBudget.Plan plan = ThreatBudget.forTeamSize(size);
+                            ctx.getSource().sendSuccess(() -> Component.literal(
+                                    "威胁预算 team=" + plan.teamSize()
+                                            + " · 同屏 " + plan.minConcurrent() + ".."
+                                            + plan.maxConcurrent()
+                                            + " · 总量 " + plan.totalThreatUnits()
+                                            + " · 首波 " + plan.initialWaveSize()
+                                            + " · 增援 " + plan.reinforcementWaves()
+                                            + " · 血量 x" + String.format(java.util.Locale.ROOT, "%.2f",
+                                            plan.enemyHealthScale())
+                                            + " · 特殊家族<=" + plan.maxSpecialFamilies()
+                                            + " · 并行目标 " + plan.parallelObjectives()), false);
+                            return 1;
+                        }));
+    }
+
+    private static RoomRuntime debugRoomRuntimeFor(ServerPlayer player) {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped() || player == null
+                || !room.ownedBy(player) || player.level() != room.level()) {
+            return null;
+        }
+        return room;
+    }
+
+    private static int scoutPing(CommandContext<CommandSourceStack> ctx)
+            throws CommandSyntaxException {
+        RoomDevices.PingKind kind = RoomDevices.PingKind.byId(
+                StringArgumentType.getString(ctx, "kind"));
+        if (kind == null) {
+            ctx.getSource().sendFailure(Component.literal(
+                    "未知标点类型；可用：target, mutation, device"));
+            return 0;
+        }
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        double sanityRatio = PlayerStats.sanity(player)
+                / Math.max(1.0E-9D, com.ew.ew.config.EWConfig.SANITY_MAX.get());
+        if (!Double.isFinite(sanityRatio)
+                || sanityRatio >= RoomDevices.SCOUT_SANITY_THRESHOLD) {
+            ctx.getSource().sendFailure(Component.literal(
+                    "仅理智低于 70% 的低理智侦察位可放置异常标点"));
+            return 0;
+        }
+        RoomRuntime room = Trials.roomRuntimeFor(player);
+        if (room == null) {
+            room = debugRoomRuntimeFor(player);
+        }
+        if (room == null) {
+            ctx.getSource().sendFailure(Component.literal("当前没有可标点的活动房间"));
+            return 0;
+        }
+        HitResult hit = player.pick(24.0D, 0.0F, false);
+        Vec3 target;
+        if (hit != null && hit.getType() != HitResult.Type.MISS) {
+            target = hit.getLocation();
+        } else {
+            Vec3 look = player.getViewVector(1.0F);
+            double horizontal = Math.hypot(look.x, look.z);
+            double dx = horizontal < 1.0E-4D ? 0.0D : look.x / horizontal;
+            double dz = horizontal < 1.0E-4D ? -1.0D : look.z / horizontal;
+            target = new Vec3(player.getX() + dx * 3.0D, player.getY(),
+                    player.getZ() + dz * 3.0D);
+        }
+        int x = (int) Math.floor(target.x);
+        int y = (int) Math.floor(target.y);
+        int z = (int) Math.floor(target.z);
+        if (!room.addScoutPing(player.getId(), kind, x, y, z, sanityRatio)) {
+            ctx.getSource().sendFailure(Component.literal("标点失败：请靠近活动房间或降低理智"));
+            return 0;
+        }
+        for (ServerPlayer viewer : room.level().players()) {
+            viewer.sendSystemMessage(Component.literal("§b侦察标点 §8· §f" + kind.title()
+                    + " §7(" + x + ", " + y + ", " + z + ") · 8 秒 · 不共享低理智视野"));
+        }
+        return 1;
+    }
+
     private static int addBuildRank(CommandContext<CommandSourceStack> ctx,
                                     RunBuildState.Archetype archetype) {
         int rank = debugBuildState.addRank(archetype);
@@ -195,6 +304,7 @@ public final class TrialDebug {
             case R3_SILENT_WARD -> RoomPlan.r3DebugSeed();
             case R5_PRAYER_HALL -> RoomPlan.r5DebugSeed();
             case R4_FREIGHT_SHAFT -> RoomPlan.r4DebugSeed();
+            case R6_COGNITION_CORRIDOR -> RoomPlan.r6DebugSeed();
             default -> ctx.getSource().getPlayerOrException().getRandom().nextLong();
         };
         return startRoom(ctx, kind, seed);
@@ -222,10 +332,14 @@ public final class TrialDebug {
             case R3_SILENT_WARD -> TrialRun.Room.INFIRMARY;
             case R5_PRAYER_HALL -> TrialRun.Room.NEST;
             case R4_FREIGHT_SHAFT -> TrialRun.Room.VAULT;
+            case R6_COGNITION_CORRIDOR -> TrialRun.Room.RELAY;
             default -> throw new IllegalArgumentException("No debug trial site for room kind " + kind);
         };
-        RoomPlan.Spec spec = kind == RoomPlan.RoomKind.R4_FREIGHT_SHAFT
-                ? RoomPlan.freightSpec(seed) : new RoomPlan.Spec(site, seed);
+        RoomPlan.Spec spec = switch (kind) {
+            case R4_FREIGHT_SHAFT -> RoomPlan.freightSpec(seed);
+            case R6_COGNITION_CORRIDOR -> RoomPlan.cognitionSpec(seed);
+            default -> new RoomPlan.Spec(site, seed);
+        };
         RoomRuntime room = RoomRuntime.create(level, spec, player);
         room.setAllowPostClearInteract(true);
         room.setEventState(debugEventState);
@@ -234,6 +348,8 @@ public final class TrialDebug {
         if (kind == RoomPlan.RoomKind.R5_PRAYER_HALL) {
             room.setActProgress01(0.75D);
         } else if (kind == RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+            room.setActProgress01(0.5D);
+        } else if (kind == RoomPlan.RoomKind.R6_COGNITION_CORRIDOR) {
             room.setActProgress01(0.5D);
         }
         // Keep the arena chunks loaded while the player changes dimension.
@@ -263,7 +379,8 @@ public final class TrialDebug {
         RunEventState.EventKind kind = RunEventState.EventKind.byId(raw);
         if (kind == null) {
             ctx.getSource().sendFailure(Component.literal(
-                    "未知事件：" + raw + "；可用：overdraft, observe, last_cast, experiment"));
+                    "未知事件：" + raw + "；可用：overdraft, observe, last_cast, experiment, "
+                            + "containment, redirect, record, supply"));
             return 0;
         }
         ServerPlayer player = ctx.getSource().getPlayerOrException();
@@ -502,6 +619,9 @@ public final class TrialDebug {
                 break;
             }
         }
+        if (kind == null && "m8".equals(raw)) {
+            kind = EnemyKind.M8_ANALYZER;
+        }
         if (kind == null) {
             ctx.getSource().sendFailure(Component.literal(
                     "未知或本轮未实装的小怪 id：" + raw + "；可用："
@@ -512,6 +632,7 @@ public final class TrialDebug {
         double forward = switch (kind) {
             case M1_DISGUISED -> 10.0D;
             case M7_ARCHER, M7_EMPTY_STRING -> 12.0D;
+            case M8_ANALYZER -> 10.0D;
             case M5_SUPPORT -> 6.0D;
             case M3_STRIKER -> 6.0D;
             default -> 4.0D;

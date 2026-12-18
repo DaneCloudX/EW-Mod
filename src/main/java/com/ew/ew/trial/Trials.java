@@ -48,6 +48,12 @@ public final class Trials {
     int ticks(){return ticks;}
     /** S26.3：供 /ew debug room 判断是否与正式试炼冲突。 */
     public static boolean trialInProgress(){return current!=null;}
+    /** S30 /ew ping：正式试炼优先取当前玩家所在的战斗房运行时；否则交调试房。 */
+    public static RoomRuntime roomRuntimeFor(ServerPlayer p){
+        if(current!=null && current.player==p && current.roomRuntime!=null
+            && p.level()==current.arena) return current.roomRuntime;
+        return null;
+    }
     /** S26.3：试炼维度（调试房间与正式试炼共用）。 */
     public static ServerLevel trialLevel(net.minecraft.server.MinecraftServer server){return server.getLevel(DIM);}
     /** S26.3 C2S 房间动作入口：正式试炼优先，否则交给独立调试房间。 */
@@ -335,6 +341,9 @@ public final class Trials {
         if(roomRuntime.kind()==RoomPlan.RoomKind.R4_FREIGHT_SHAFT){
             return "击杀全部敌人通关 · 引导崩解者砸开白名单结构可解封资源点";
         }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.R6_COGNITION_CORRIDOR){
+            return "击杀全部敌人 · 触发东西隐藏认知机关可全员 +30MP 并清零解析者层数";
+        }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
             int done=0;
             for(var v:roomRuntime.devices().views())
@@ -507,6 +516,14 @@ public final class Trials {
         if(roomRuntime.kind()==RoomPlan.RoomKind.R4_FREIGHT_SHAFT){
             return head+"  结构 "+roomRuntime.devices().brokenStructureCount()
                 +"/"+roomRuntime.devices().totalBreakableCount()+"  敌人 "+roomRuntime.wave().size()
+                +"  剩余 "+((18000-ticks)/20)+" 秒";
+        }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.R6_COGNITION_CORRIDOR){
+            int switches=0;
+            for(var v:roomRuntime.devices().views())
+                if(v.type()==com.ew.ew.trial.room.RoomDevices.DeviceType.R6_HIDDEN_SWITCH
+                    && v.state()==com.ew.ew.trial.room.RoomDevices.DeviceState.SWITCH_TRIGGERED) switches++;
+            return head+"  机关 "+switches+"/2  敌人 "+roomRuntime.wave().size()
                 +"  剩余 "+((18000-ticks)/20)+" 秒";
         }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){

@@ -47,6 +47,7 @@ public final class RoomBuilder {
             case R5_PRAYER_HALL -> buildPrayerHall(level);
             case EVENT_CHAMBER -> buildEventChamber(level);
             case R4_FREIGHT_SHAFT -> buildFreightShaft(level);
+            case R6_COGNITION_CORRIDOR -> buildCognitionCorridor(level);
             case LEGACY -> {
                 // LEGACY 的站点陈设由 Trials.layoutLegacy 接管；这里已搭好统一 31×31×15 科技外壳。
             }
@@ -78,6 +79,10 @@ public final class RoomBuilder {
             case EVENT_OPTION -> refreshEventOption(level, device);
             case R4_BREAKABLE -> refreshBreakableStructure(level, device);
             case R4_TEMP_CACHE -> refreshTempCache(level, device);
+            case R6_HIDDEN_SWITCH -> refreshHiddenSwitch(level, device);
+            case SCOUT_PING -> {
+                // 侦察标点是纯世界空间 3D 光标（RoomDeviceRenderer），不改实体方块。
+            }
         }
     }
 
@@ -962,6 +967,76 @@ public final class RoomBuilder {
         }
     }
 
+    // ================================================================ R6 · 双层认知回廊（单套物理碰撞 + 双层视觉引导）
+
+    /**
+     * R6 双层认知回廊：镜像对称的冷静 Tale 观测回廊（方解石 + 磨制深板岩 + 透明玻璃隔廊），
+     * 东西两侧各有一条可从南北拱门步入的侧廊，中段（z=-3..-1, x=±9）为物理封锁捷径门；
+     * 服务端严格维护唯一碰撞方块，任何玩家触发西/东隐藏认知机关后全队共享开启捷径门并清零 M8 解析层。
+     */
+    private static void buildCognitionCorridor(ServerLevel level) {
+        // 1. 镜像双层几何地面（y=64）：中轴冷白观测廊道 + 东西对称侧廊
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 14; z++) {
+                int ax = Math.abs(x);
+                Block floor;
+                if (ax <= 1) {
+                    floor = (z % 3 == 0) ? Blocks.SMOOTH_QUARTZ : Blocks.CALCITE;
+                } else if (ax == 2 || ax == 8) {
+                    floor = Blocks.POLISHED_DEEPSLATE;
+                } else if (ax >= 10 && ax <= 13) {
+                    // 东西侧廊：暗深板岩中嵌细石英导轨，隐约暗示侧廊内藏有认知节点
+                    floor = (ax == 11 && z % 2 == 0) ? Blocks.CALCITE : Blocks.DEEPSLATE_TILES;
+                } else {
+                    floor = ((x + z) & 1) == 0 ? Blocks.LIGHT_GRAY_CONCRETE : Blocks.DEEPSLATE_BRICKS;
+                }
+                set(level, x, 64, z, floor);
+            }
+        }
+
+        // 2. 东西两道对称玻璃观测隔廊墙（x=±9, z=-8..6），南北两端（z=-13..-9 与 z=7..13）留宽阔畅通拱门；
+        //    中段 z=-3..-1 留给 R6 隐藏开关对应的物理捷径门 r6GateBlocks(0/1)！
+        for (int side : new int[]{-1, 1}) {
+            int wallX = side * 9;
+            for (int z = -8; z <= 6; z++) {
+                boolean gateSpan = (z >= -3 && z <= -1);
+                boolean pillar = (z == -8 || z == -4 || z == 0 || z == 6);
+                for (int y = 65; y <= 70; y++) {
+                    if (gateSpan && y <= 67) {
+                        // 留给 refreshHiddenSwitch 按状态统一写门体或清空
+                        continue;
+                    }
+                    if (pillar || y == 65 || y >= 68) {
+                        Block b = (y == 68) ? Blocks.WAXED_OXIDIZED_CUT_COPPER
+                                : (pillar ? Blocks.POLISHED_DEEPSLATE : Blocks.SMOOTH_QUARTZ);
+                        set(level, wallX, y, z, b);
+                    } else {
+                        setRaw(level, wallX, y, z, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+                    }
+                }
+            }
+            // 中央大厅内对称低矮掩体立柱（x=±5, z=-6 与 z=3，高 4 格，绝不阻挡任何出生点）
+            for (int pz : new int[]{-6, 3}) {
+                for (int y = 65; y <= 68; y++) {
+                    set(level, side * 5, y, pz, y == 68 ? Blocks.SMOOTH_QUARTZ : Blocks.POLISHED_DEEPSLATE);
+                }
+            }
+        }
+
+        // 3. 顶部对称冷白线性灯槽与镜像拱梁（y=75..77）
+        for (int z = -12; z <= 12; z++) {
+            set(level, 0, 77, z, (z % 3 == 0) ? Blocks.SEA_LANTERN : Blocks.SMOOTH_QUARTZ);
+            set(level, -11, 77, z, (z % 4 == 0) ? Blocks.SEA_LANTERN : Blocks.POLISHED_DEEPSLATE);
+            set(level, 11, 77, z, (z % 4 == 0) ? Blocks.SEA_LANTERN : Blocks.POLISHED_DEEPSLATE);
+        }
+        for (int z : new int[]{-8, -2, 6}) {
+            for (int x = -13; x <= 13; x++) {
+                set(level, x, 75, z, (Math.abs(x) == 9 || x == 0)
+                        ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.DEEPSLATE_BRICKS);
+            }
+        }
+    }
+
     // ================================================================ 装置静态结构与状态切换
 
     private static void buildDeviceStructure(ServerLevel level, RoomDevices.DeviceView device) {
@@ -975,6 +1050,10 @@ public final class RoomBuilder {
             case EVENT_OPTION -> buildEventOptionStructure(level, device);
             case R4_BREAKABLE -> refreshBreakableStructure(level, device);
             case R4_TEMP_CACHE -> buildTempCacheStructure(level, device);
+            case R6_HIDDEN_SWITCH -> buildHiddenSwitchStructure(level, device);
+            case SCOUT_PING -> {
+                // 侦察标点不放置实体方块。
+            }
         }
     }
 
@@ -1264,6 +1343,30 @@ public final class RoomBuilder {
         set(level, d.x(), d.y(), d.z(), base);
     }
 
+    /** S30 R6 隐藏认知机关（未触发时与深板岩回廊壁龛高度融合，触发后点亮为冷青海晶灯并全队共享打开物理捷径门）。 */
+    private static void buildHiddenSwitchStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        set(level, d.x(), d.y(), d.z(), Blocks.CHISELED_DEEPSLATE);
+        set(level, d.x(), d.y() + 1, d.z(), Blocks.POLISHED_DEEPSLATE);
+    }
+
+    private static void refreshHiddenSwitch(ServerLevel level, RoomDevices.DeviceView d) {
+        boolean open = d.state() == RoomDevices.DeviceState.SWITCH_TRIGGERED;
+        set(level, d.x(), d.y(), d.z(), open ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.CHISELED_DEEPSLATE);
+        set(level, d.x(), d.y() + 1, d.z(), open ? Blocks.SEA_LANTERN : Blocks.POLISHED_DEEPSLATE);
+        for (int[] cell : RoomPlan.r6GateBlocks(d.visualFlags())) {
+            int gx = cell[0], gy = cell[1], gz = cell[2];
+            if (open) {
+                set(level, gx, gy, gz, Blocks.AIR);
+            } else {
+                if (gy == 66 && gz == -2) {
+                    setRaw(level, gx, gy, gz, Blocks.IRON_BARS.defaultBlockState());
+                } else {
+                    set(level, gx, gy, gz, Blocks.POLISHED_DEEPSLATE);
+                }
+            }
+        }
+    }
+
     // ================================================================ 隐藏式 Light Block 氛围照明
 
     private static void placeAmbientLighting(ServerLevel level, RoomPlan.RoomKind kind) {
@@ -1321,6 +1424,14 @@ public final class RoomBuilder {
             setLightIfAir(level, -13, 70, 0, softLight);
             setLightIfAir(level, 13, 70, 0, softLight);
             setLightIfAir(level, 0, 74, -10, accentLight);
+        } else if (kind == RoomPlan.RoomKind.R6_COGNITION_CORRIDOR) {
+            // 双层认知回廊：中轴清冷通透，东西侧廊柔和照亮壁龛与捷径门。
+            setLightIfAir(level, 0, 69, -4, accentLight);
+            setLightIfAir(level, 0, 69, 4, accentLight);
+            setLightIfAir(level, -11, 68, -2, softLight);
+            setLightIfAir(level, 11, 68, -2, softLight);
+            setLightIfAir(level, -11, 68, 8, softLight);
+            setLightIfAir(level, 11, 68, 8, softLight);
         }
     }
 

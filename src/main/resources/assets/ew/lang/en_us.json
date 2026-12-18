@@ -298,6 +298,7 @@
   "entity.ew.trial_humanoid.m9_sufferer": "Believer Shell — Sufferer",
   "entity.ew.trial_humanoid.m10_breaker": "Destroyer Shell — Demolisher",
   "entity.ew.trial_humanoid.m11_scavenger": "Opportunist Shell — Scavenger",
+  "entity.ew.trial_humanoid.m8_analyzer": "Thinker Shell — Analyzer",
 
   "ew.event.overdraft.title": "Overdraft Credit",
   "ew.event.overdraft.prompt": "An open overdraft credit channel hums inside the terminal.",
@@ -318,5 +319,31 @@
   "ew.event.experiment.prompt": "A Tale sampling port requests exposure of one combat discipline.",
   "ew.event.experiment.opt0": "Expose melee: next fight -15% melee, +35% spell & +2 MP/s",
   "ew.event.experiment.opt1": "Expose magic: next fight -15% spell, +35% melee & -15% damage taken",
-  "ew.event.experiment.opt2": "Refuse sampling: recover +4 HP"
+  "ew.event.experiment.opt2": "Refuse sampling: recover +4 HP",
+
+  "ew.event.containment.title": "Containment Test",
+  "ew.event.containment.prompt": "A high-activity Zero-Sanity Feral specimen sleeps behind the lock.",
+  "ew.event.containment.opt0": "Release specimen: defeat Feral for +8 HP, +40 MP, +1 rank & +35% next damage",
+  "ew.event.containment.opt1": "Keep sealed: calmly recover +12% Sanity",
+
+  "ew.event.redirect.title": "Resource Redirect",
+  "ew.event.redirect.prompt": "A trunk conduit can feed personal triage or the squad bypass circuit.",
+  "ew.event.redirect.opt0": "Personal recovery: immediately gain +10 HP, +50 MP & +15% Sanity",
+  "ew.event.redirect.opt1": "Open squad bypass: next fight +20% damage, -15% taken & +2 MP/s",
+
+  "ew.event.record.title": "Incomplete Record",
+  "ew.event.record.prompt": "Ward telemetry holds a fragmented log—flag the true disguised anomaly.",
+  "ew.event.record.opt0": "Flag 'desynced head-tracking patient': +35 MP, +15% Sanity, reveal & +1 rank",
+  "ew.event.record.opt1": "Flag 'still silent patient': false alarm, lose -10% Sanity",
+  "ew.event.record.opt2": "Hold archive: safely recover +20 MP",
+
+  "ew.event.supply.title": "Faulty Supply",
+  "ew.event.supply.prompt": "One of two supply terminals hides a mimic tell—choose carefully.",
+  "ew.event.supply.opt0": "Tap 'Unit A (screen tracks gaze)': fight Disguised ambush for +40 MP & +25% next dmg",
+  "ew.event.supply.opt1": "Tap 'Unit B (steady indicator)': genuine supply, +45 MP, +6 HP & +10% Sanity",
+  "ew.event.supply.opt2": "Strip rear battery cell: safely gain +25 MP & +2 MP/s next fight",
+
+  "ew.ping.target": "◇ Suspicious Target",
+  "ew.ping.mutation": "◇ Imminent Mutation",
+  "ew.ping.device": "◇ Anomalous Device"
 }

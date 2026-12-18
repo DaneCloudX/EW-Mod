@@ -4,6 +4,7 @@ import com.ew.ew.client.HudChrome;
 import com.ew.ew.client.HudKit;
 import com.ew.ew.client.room.ClientRoomStore;
 import com.ew.ew.config.EWClientConfig;
+import com.ew.ew.enemy.AdaptiveArmor;
 import com.ew.ew.enemy.EnemyLinks;
 import com.ew.ew.enemy.EnemyLock;
 import com.ew.ew.enemy.EnemyProfile;
@@ -371,6 +372,26 @@ public final class EnemyHudLayer implements GuiLayer {
         String manaText = manaLinked ? ("精神 " + manaPct + "% +供能") : ("精神 " + manaPct + "%");
 
         String badge = shieldLinked ? "护盾 -25%" : "";
+        int badgeColor = 0xFFFFE699;
+        if (kind == EnemyKind.M8_ANALYZER && mob.getAdaptStacks() > 0) {
+            AdaptiveArmor.DamageCategory cat = mob.getAdaptCategory();
+            int pct = (int) Math.round(mob.getAdaptStacks() * AdaptiveArmor.DR_PER_STACK * 100.0D);
+            String catName = switch (cat) {
+                case MELEE -> "近战";
+                case RANGED -> "远程";
+                case MAGIC -> "法术";
+                default -> "";
+            };
+            if (!catName.isEmpty()) {
+                badge = (badge.isEmpty() ? "" : badge + " · ") + "解析·" + catName + " -" + pct + "%";
+                badgeColor = switch (cat) {
+                    case MELEE -> 0xFFFFB84D;
+                    case RANGED -> 0xFF5CEBF5;
+                    case MAGIC -> 0xFFB07CFF;
+                    default -> 0xFFFFE699;
+                };
+            }
+        }
         int row1MinW = font.width(title) + 12 + font.width(hpText)
                 + (badge.isEmpty() ? 0 : font.width(badge) + 10);
         int contentW = Math.max(176, row1MinW);
@@ -388,7 +409,7 @@ public final class EnemyHudLayer implements GuiLayer {
         g.text(font, hpText, rightX - hpW, curY, 0xFFE8B4B8, true);
         if (!badge.isEmpty()) {
             int bw = font.width(badge);
-            g.text(font, badge, rightX - hpW - bw - 8, curY, 0xFFFFE699, true);
+            g.text(font, badge, rightX - hpW - bw - 8, curY, badgeColor, true);
         }
         curY += 11;
 

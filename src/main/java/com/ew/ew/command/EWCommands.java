@@ -70,15 +70,19 @@ public final class EWCommands {
         }
     }
 
+    /** 管理命令保持原有 GM 权限；仅根 /ew ping 对普通玩家开放。 */
+    private static boolean gamemaster(CommandSourceStack source) {
+        return source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+    }
+
     // ------------------------------------------------------------ 构建命令树
     private static LiteralArgumentBuilder<CommandSourceStack> build() {
         return Commands.literal("ew")
-                .requires(src -> src.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER))
-                .then(Commands.literal("status")
+                .then(Commands.literal("status").requires(EWCommands::gamemaster)
                         .executes(ctx -> status(ctx, self(ctx)))
                         .then(Commands.argument("targets", EntityArgument.players())
                                 .executes(targets((c, p) -> status(c, p)))))
-                .then(Commands.literal("mana")
+                .then(Commands.literal("mana").requires(EWCommands::gamemaster)
                         .then(Commands.literal("get")
                                 .executes(self((c, p) -> reportMana(c, p)))
                                 .then(Commands.argument("targets", EntityArgument.players())
@@ -105,7 +109,7 @@ public final class EWCommands {
                                                     PlayerStats.addMana(p, DoubleArgumentType.getDouble(c, "value"));
                                                     return reportMana(c, p);
                                                 }))))))
-                .then(Commands.literal("sanity")
+                .then(Commands.literal("sanity").requires(EWCommands::gamemaster)
                         .then(Commands.literal("get")
                                 .executes(self((c, p) -> reportSanity(c, p)))
                                 .then(Commands.argument("targets", EntityArgument.players())
@@ -152,7 +156,7 @@ public final class EWCommands {
                                             PlayerStats.setLocked(p, false);
                                             return reportSanity(c, p);
                                         })))))
-                .then(Commands.literal("monster")
+                .then(Commands.literal("monster").requires(EWCommands::gamemaster)
                         .then(Commands.literal("on")
                                 .executes(self((c, p) -> {
                                     MonsterSystem.trigger(p);
@@ -173,7 +177,7 @@ public final class EWCommands {
                                             MonsterSystem.recover(p, MonsterSystem.RecoveryPath.DEBUG);
                                             return reportSanity(c, p);
                                         })))))
-                .then(Commands.literal("debug")
+                .then(Commands.literal("debug").requires(EWCommands::gamemaster)
                         .then(Commands.literal("hud")
                                 .then(Commands.literal("on").executes(ctx -> setActionbar(ctx, true)))
                                 .then(Commands.literal("off").executes(ctx -> setActionbar(ctx, false))))
@@ -189,8 +193,10 @@ public final class EWCommands {
                         .then(com.ew.ew.command.TrialDebug.enemyNode())
                         .then(com.ew.ew.command.TrialDebug.roomNode())
                         .then(com.ew.ew.command.TrialDebug.eventNode())
-                        .then(com.ew.ew.command.TrialDebug.buildNode()))
-                .then(Commands.literal("spell")
+                        .then(com.ew.ew.command.TrialDebug.buildNode())
+                        .then(com.ew.ew.command.TrialDebug.budgetNode()))
+                .then(com.ew.ew.command.TrialDebug.pingNode())
+                .then(Commands.literal("spell").requires(EWCommands::gamemaster)
                         .then(Commands.literal("cast")
                                 .then(Commands.argument("spell", StringArgumentType.word())
                                         .suggests((ctx, builder) -> {
@@ -245,7 +251,7 @@ public final class EWCommands {
                                             () -> Component.literal("已清空 " + player.getScoreboardName() + " 的法术冷却"), false);
                                     return 1;
                                 })))
-                .then(Commands.literal("staff")
+                .then(Commands.literal("staff").requires(EWCommands::gamemaster)
                         .executes(ctx -> {
                             ServerPlayer player = self(ctx);
                             player.addItem(new ItemStack(EWMod.APPRENTICE_STAFF.get()));
@@ -253,7 +259,7 @@ public final class EWCommands {
                                     () -> Component.literal("已获得学徒法杖（紫档上限）"), false);
                             return 1;
                         }))
-                .then(Commands.literal("judge")
+                .then(Commands.literal("judge").requires(EWCommands::gamemaster)
                         .then(Commands.literal("dump").executes(ctx -> {
                             ctx.getSource().sendSuccess(() -> Component.literal(
                                     "判定表来源：" + com.ew.ew.judge.JudgeRegistry.source()
@@ -330,12 +336,12 @@ public final class EWCommands {
                                             + " 个"), false);
                             return 1;
                         })))
-                .then(Commands.literal("quality")
+                .then(Commands.literal("quality").requires(EWCommands::gamemaster)
                         .executes(ctx -> runQuality(ctx, java.util.List.of(self(ctx))))
                         .then(Commands.argument("targets", EntityArgument.players())
                                 .executes(ctx -> runQuality(ctx,
                                         EntityArgument.getPlayers(ctx, "targets")))))
-                .then(Commands.literal("config")
+                .then(Commands.literal("config").requires(EWCommands::gamemaster)
                         .then(Commands.literal("show").executes(EWCommands::showConfig)));
     }
 

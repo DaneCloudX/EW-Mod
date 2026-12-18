@@ -20,6 +20,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
@@ -31,6 +32,7 @@ import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.entity.projectile.arrow.Arrow;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -103,6 +105,9 @@ public class TrialHumanoid extends Monster {
      */
     private static final EntityDataAccessor<Integer> DATA_LOCK_FEINT_PULSE =
             SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
+    /** S30：AdaptiveArmor 单字节同步（高 2bit 类别 ordinal，低 2bit 层数）。 */
+    private static final EntityDataAccessor<Integer> DATA_ADAPT_CODE =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
 
     /** 伪装清醒体已暴走。 */
     public static final int FLAG_ENRAGED = 1;
@@ -163,6 +168,8 @@ public class TrialHumanoid extends Monster {
     private BiConsumer<TrialHumanoid, Vec3> breakerSlamHandler;
     private BiConsumer<TrialHumanoid, BlockPos> scavengerConsumeHandler;
     private BiConsumer<ServerPlayer, TrialHumanoid> scavengerDoubleLootHandler;
+    /** S30 M8 解析者的自适应护甲（纯服务端逻辑，DATA_ADAPT_CODE 只同步结果）。 */
+    private final AdaptiveArmor adaptiveArmor = new AdaptiveArmor();
 
     public TrialHumanoid(EntityType<? extends TrialHumanoid> type, Level level) {
         super(type, level);
@@ -207,6 +214,7 @@ public class TrialHumanoid extends Monster {
         builder.define(DATA_LOCK_DIR_Y, 0.0F);
         builder.define(DATA_LOCK_DIR_Z, 0.0F);
         builder.define(DATA_LOCK_FEINT_PULSE, 0);
+        builder.define(DATA_ADAPT_CODE, 0);
     }
 
     // ------------------------------------------------------------ 读数（双端）
@@ -309,6 +317,28 @@ public class TrialHumanoid extends Monster {
 
     public boolean isScavengerBuffed() {
         return (getFlags() & FLAG_SCAVENGER_BUFFED) != 0;
+    }
+
+    public AdaptiveArmor.DamageCategory getAdaptCategory() {
+        return AdaptiveArmor.unpackCategory(this.entityData.get(DATA_ADAPT_CODE));
+    }
+
+    public int getAdaptStacks() {
+        return AdaptiveArmor.unpackStacks(this.entityData.get(DATA_ADAPT_CODE));
+    }
+
+    public AdaptiveArmor adaptiveArmor() {
+        return this.adaptiveArmor;
+    }
+
+    /** R6 隐藏认知机关触发时清零解析层数与滚动采样，并同步客户端读数。 */
+    public void resetAdaptiveArmor() {
+        this.adaptiveArmor.reset();
+        syncAdaptCode();
+    }
+
+    private void syncAdaptCode() {
+        this.entityData.set(DATA_ADAPT_CODE, this.adaptiveArmor.packSyncCode());
     }
 
     public int getScavengerBuffTicks() {
@@ -578,6 +608,8 @@ public class TrialHumanoid extends Monster {
         this.breakerSlamHandler = null;
         this.scavengerConsumeHandler = null;
         this.scavengerDoubleLootHandler = null;
+        this.adaptiveArmor.reset();
+        this.entityData.set(DATA_ADAPT_CODE, 0);
         refreshKnockbackResistance();
         this.setItemSlot(EquipmentSlot.MAINHAND, weaponFor(kind));
         this.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
@@ -618,6 +650,7 @@ public class TrialHumanoid extends Monster {
             case M9_SUFFERER -> ItemStack.EMPTY;
             case M10_BREAKER -> new ItemStack(Items.NETHERITE_AXE);
             case M11_SCAVENGER -> new ItemStack(Items.GOLDEN_SWORD);
+            case M8_ANALYZER -> new ItemStack(Items.AMETHYST_SHARD);
             default -> new ItemStack(Items.IRON_SWORD);
         };
     }
@@ -683,6 +716,12 @@ public class TrialHumanoid extends Monster {
         boolean shielded = EnemyLinkService.isShielded(level, this.getId());
         float effective = EnemyLinkService.reduceDamage(amount, shielded);
         EnemyKind kind = getKind();
+        if (kind == EnemyKind.M8_ANALYZER) {
+            AdaptiveArmor.DamageCategory category = classifyDamage(source);
+            effective = (float) this.adaptiveArmor.recordAndScaleDamage(
+                    this.tickCount, category, effective);
+            syncAdaptCode();
+        }
         boolean guardBlocked = kind == EnemyKind.M13_WARDEN
                 && isGuarding()
                 && this.brain.pose() == CombatPose.WARDEN_GUARD
@@ -738,6 +777,23 @@ public class TrialHumanoid extends Monster {
     }
 
     /**
+     * S30 M8 伤害分类：SpellBolt / MAGIC / INDIRECT_MAGIC → MAGIC；
+     * AbstractArrow / Projectile → RANGED；其余直伤 → MELEE。
+     */
+    private static AdaptiveArmor.DamageCategory classifyDamage(DamageSource source) {
+        if (source.getDirectEntity() instanceof SpellBolt
+                || source.is(DamageTypes.MAGIC)
+                || source.is(DamageTypes.INDIRECT_MAGIC)) {
+            return AdaptiveArmor.DamageCategory.MAGIC;
+        }
+        if (source.getDirectEntity() instanceof AbstractArrow
+                || source.getDirectEntity() instanceof Projectile) {
+            return AdaptiveArmor.DamageCategory.RANGED;
+        }
+        return AdaptiveArmor.DamageCategory.MELEE;
+    }
+
+    /**
      * 物理攻击是否来自正面格挡扇区：近战直接实体或箭矢命中点必须在正面，
      * 纯法术 / 环境伤害不享受格挡。
      */
@@ -768,6 +824,8 @@ public class TrialHumanoid extends Monster {
     @Override
     protected void customServerAiStep(ServerLevel level) {
         tickScavengerBuff();
+        this.adaptiveArmor.tick(this.tickCount);
+        syncAdaptCode();
         super.customServerAiStep(level);
         this.brain.tick();
         retarget(level);
@@ -787,6 +845,8 @@ public class TrialHumanoid extends Monster {
             tickArcherLock(level);
         } else if (kind == EnemyKind.M9_SUFFERER) {
             tickSuffererLinks(level);
+        } else if (kind == EnemyKind.M8_ANALYZER) {
+            this.vitals.addMana(EnemyProfile.of(kind).manaRegenPerTick());
         }
     }
 
@@ -1178,7 +1238,9 @@ public class TrialHumanoid extends Monster {
         }
         EnemyProfile.Entry profile = EnemyProfile.of(getKind());
         boolean overdraft = getKind() == EnemyKind.M4_OVERDRAFT;
-        SpellBolt bolt = new SpellBolt(server, this, new ItemStack(overdraft ? Items.AMETHYST_SHARD : Items.BLUE_ICE));
+        boolean purpleTier = overdraft || getKind() == EnemyKind.M8_ANALYZER;
+        SpellBolt bolt = new SpellBolt(server, this,
+                new ItemStack(purpleTier ? Items.AMETHYST_SHARD : Items.BLUE_ICE));
         Vec3 from = this.getEyePosition();
         Vec3 dir = target.getEyePosition().subtract(from);
         if (dir.lengthSqr() < 1.0E-6D) {
@@ -1192,7 +1254,8 @@ public class TrialHumanoid extends Monster {
         }
         bolt.shoot(dir.x, dir.y, dir.z, overdraft ? 1.50F : 1.35F, 0.5F);
         server.addFreshEntity(bolt);
-        EWSounds.play(server, this.position(), EWSounds.RELEASE_SMALL, overdraft ? 1.05F : 1.3F);
+        EWSounds.play(server, this.position(), EWSounds.RELEASE_SMALL,
+                getKind() == EnemyKind.M8_ANALYZER ? 1.15F : (overdraft ? 1.05F : 1.3F));
     }
 
     // ------------------------------------------------------------ 同步

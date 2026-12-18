@@ -44,7 +44,7 @@ class S29FreightAndBuildTest {
 
     @Test
     void s29EnemyProfilesPosesVariantAndZeroManaRulesAreFrozen() {
-        assertEquals(17, EnemyKind.values().length);
+        assertEquals(18, EnemyKind.values().length);
         assertEntry(EnemyKind.M10_BREAKER, 68.0D, 0.20D, 13.0D, 0, 22, 30,
                 3.6D, 3.2D);
         assertEntry(EnemyKind.M11_SCAVENGER, 28.0D, 0.34D, 5.0D, 0, 10, 16,

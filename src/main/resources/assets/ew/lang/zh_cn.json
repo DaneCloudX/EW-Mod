@@ -298,6 +298,7 @@
   "entity.ew.trial_humanoid.m9_sufferer": "信仰者壳 · 受难者",
   "entity.ew.trial_humanoid.m10_breaker": "毁灭者壳 · 崩解者",
   "entity.ew.trial_humanoid.m11_scavenger": "投机者壳 · 拾取者",
+  "entity.ew.trial_humanoid.m8_analyzer": "沉思者壳 · 解析者",
 
   "ew.event.overdraft.title": "超额授信",
   "ew.event.overdraft.prompt": "接入台检测到透支通道仍处于开放态。",
@@ -318,5 +319,31 @@
   "ew.event.experiment.prompt": "Tale 采样端口请求公开一项战斗模组数据。",
   "ew.event.experiment.opt0": "暴露近战数据：下场近战 -15%，法术 +35% 且每秒 +2 精神力",
   "ew.event.experiment.opt1": "暴露法术数据：下场法术 -15%，近战 +35% 且受到伤害 -15%",
-  "ew.event.experiment.opt2": "拒绝接入测试：立刻恢复 +4 生命"
+  "ew.event.experiment.opt2": "拒绝接入测试：立刻恢复 +4 生命",
+
+  "ew.event.containment.title": "封存测试",
+  "ew.event.containment.prompt": "隔离舱内封存着一具高活性零理智异化样本。",
+  "ew.event.containment.opt0": "解除封存：击杀满血异化体，获 +8 生命、+40 精神、+1 流派且下场伤害 +35%",
+  "ew.event.containment.opt1": "维持封存状态：平稳恢复 +12% 理智",
+
+  "ew.event.redirect.title": "资源转接",
+  "ew.event.redirect.prompt": "一条主供能干线可切向个人修复舱或团队捷径回路。",
+  "ew.event.redirect.opt0": "个人紧急恢复：立刻获得 +10 生命、+50 精神力与 +15% 理智",
+  "ew.event.redirect.opt1": "接通团队捷径回路：下场伤害 +20%、受伤 -15% 且每秒 +2 精神力",
+
+  "ew.event.record.title": "不完整记录",
+  "ew.event.record.prompt": "病房监控留下一段残缺记录，需辨认真正的异常潜伏者。",
+  "ew.event.record.opt0": "标记「头身不同步的病患」：辨认正确，+35 精神、+15% 理智、下场透视且 +1 流派",
+  "ew.event.record.opt1": "标记「站姿静止的普通病患」：误判目标，损失 -10% 理智",
+  "ew.event.record.opt2": "保留档案暂不提交：稳妥获得 +20 精神力",
+
+  "ew.event.supply.title": "错误补给",
+  "ew.event.supply.prompt": "面前两台补给终端其中一台藏有异常破绽，谨慎接入。",
+  "ew.event.supply.opt0": "接入「屏幕微跟视线转动的 A 号机」：触发伪装体伏击，胜后 +40 精神且下场伤害 +25%",
+  "ew.event.supply.opt1": "接入「指示灯稳定恒亮的 B 号机」：真终端补给，+45 精神、+6 生命与 +10% 理智",
+  "ew.event.supply.opt2": "绕至背面拆解备用电池：安全获得 +25 精神力，下场每秒 +2 精神力",
+
+  "ew.ping.target": "◇ 可疑目标",
+  "ew.ping.mutation": "◇ 即将异化",
+  "ew.ping.device": "◇ 异常装置"
 }

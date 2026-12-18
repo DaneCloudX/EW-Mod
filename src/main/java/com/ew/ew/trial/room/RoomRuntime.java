@@ -99,6 +99,7 @@ public final class RoomRuntime {
     private RunEventState eventState;
     /** LAST_CAST 选 A 后，半血伏击者未击杀前为 true。 */
     private boolean eventAmbushPending;
+    private RunEventState.AmbushKind eventAmbushKind = RunEventState.AmbushKind.NONE;
     private int r5ErosionTicks;
     /** S29 玩家构筑状态（正式由 Trials 持有；调试房由 debugBuildState 注入）。 */
     private RunBuildState buildState;
@@ -242,6 +243,25 @@ public final class RoomRuntime {
 
     public boolean eventAmbushPending() {
         return eventAmbushPending;
+    }
+
+    public RunEventState.AmbushKind eventAmbushKind() {
+        return eventAmbushKind;
+    }
+
+    /**
+     * S30 低理智手动标点入口：委托纯逻辑状态机 addScoutPing，并立刻同步新的 DeviceView 列表。
+     */
+    public boolean addScoutPing(int senderEntityId, RoomDevices.PingKind kind,
+                                int x, int y, int z, double senderSanityRatio) {
+        if (stopped || (outcome != Outcome.ONGOING && !allowPostClearInteract)) {
+            return false;
+        }
+        boolean added = devices.addScoutPing(senderEntityId, kind, x, y, z, senderSanityRatio);
+        if (added) {
+            commit();
+        }
+        return added;
     }
 
     public void setBuildState(RunBuildState state) {
@@ -487,6 +507,7 @@ public final class RoomRuntime {
             // 兼容旧调用：事件已解决且 wave 空才通过（有伏击时 wave 必不空）。
             case EVENT_CHAMBER -> objectiveComplete && waveEmpty;
             case R4_FREIGHT_SHAFT -> waveEmpty;
+            case R6_COGNITION_CORRIDOR -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -510,6 +531,7 @@ public final class RoomRuntime {
             case EVENT_CHAMBER -> allObservationsDisabled
                     && (!allRecordsCollected || waveEmpty);
             case R4_FREIGHT_SHAFT -> waveEmpty;
+            case R6_COGNITION_CORRIDOR -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -577,34 +599,53 @@ public final class RoomRuntime {
         if (resolution.sanityMultiplier() != 1.0D) {
             PlayerStats.setSanity(player, resolution.sanityAfter(PlayerStats.sanity(player)));
         }
-        if (resolution.ambushFeralPending()) {
-            spawnEventAmbush();
+        for (int i = 0; i < resolution.buildRankGain(); i++) {
+            grantBuildRank(player);
+        }
+        if (resolution.ambushKind() != RunEventState.AmbushKind.NONE) {
+            spawnEventAmbush(resolution.ambushKind());
         }
     }
 
-    private void spawnEventAmbush() {
+    private void spawnEventAmbush(RunEventState.AmbushKind kind) {
         RoomPlan.Point at = RoomPlan.EVENT_AMBUSH_POINT;
-        TrialHumanoid mob = spawnHumanoid(EnemyKind.M1_FERAL, at.x(), at.y(), at.z());
+        boolean disguised = kind == RunEventState.AmbushKind.ENRAGED_DISGUISED;
+        EnemyKind spawnKind = disguised ? EnemyKind.M1_DISGUISED : EnemyKind.M1_FERAL;
+        TrialHumanoid mob = spawnHumanoid(spawnKind, at.x(), at.y(), at.z());
         if (mob == null) {
             eventAmbushPending = false;
+            eventAmbushKind = RunEventState.AmbushKind.NONE;
             return;
         }
-        mob.setHealth(Math.max(1.0F, mob.getMaxHealth() * 0.5F));
+        if (kind == RunEventState.AmbushKind.HALF_FERAL) {
+            mob.setHealth(Math.max(1.0F, mob.getMaxHealth() * 0.5F));
+        } else if (kind == RunEventState.AmbushKind.FULL_FERAL) {
+            mob.setHealth(mob.getMaxHealth());
+        }
         if (owner != null && owner.isAlive()) {
             mob.setTarget(owner);
         }
-        // M1_FERAL 的既有暴走态：明确写 enraged=true，确保发射 FLAG_ENRAGED 并仇恨玩家。
-        mob.brain().resetToFeral();
+        if (disguised) {
+            // FAULTY_SUPPLY A：拟态终端伏击，立即激怒并显形，但仍走同一套击杀后结算。
+            mob.revealDisguise();
+            mob.brain().provoke();
+            mob.brain().startBurst();
+        } else {
+            // M1_FERAL 的既有暴走态：明确写 enraged=true，确保发射 FLAG_ENRAGED 并仇恨玩家。
+            mob.brain().resetToFeral();
+        }
         wave.add(mob);
         eventAmbushPending = true;
+        eventAmbushKind = kind;
     }
 
     private void completeEventAmbush() {
         eventAmbushPending = false;
+        eventAmbushKind = RunEventState.AmbushKind.NONE;
         if (eventState == null) {
             return;
         }
-        RunEventState.Resolution completion = eventState.completeLastCastAmbush();
+        RunEventState.Resolution completion = eventState.completeAmbush();
         applyResolution(owner, completion);
     }
 
@@ -630,6 +671,7 @@ public final class RoomRuntime {
             case EVENT_CHAMBER -> eventResolved
                     && (!eventAmbushPending || waveEmpty);
             case R4_FREIGHT_SHAFT -> waveEmpty;
+            case R6_COGNITION_CORRIDOR -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -844,6 +886,27 @@ public final class RoomRuntime {
                 level.playSound(null, player.getX(), player.getY(), player.getZ(),
                         SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.72F, 1.40F);
                 grantBuildRank(player);
+            }
+        }
+
+        // S30 R6 隐藏认知机关：全队共享物理捷径、+30 MP，并清零同房所有 M8 解析层数。
+        for (RoomDevices.HiddenSwitchTrigger trigger : events.hiddenSwitchTriggers()) {
+            RoomDevices.DeviceView switchView = devices.view(trigger.deviceId());
+            if (switchView != null) {
+                RoomBuilder.refreshDevice(level, switchView);
+            }
+            for (ServerPlayer player : level.players()) {
+                if (player.isAlive() && !player.isSpectator()) {
+                    PlayerStats.addMana(player, RoomDevices.HIDDEN_SWITCH_MANA);
+                    player.sendSystemMessage(Component.literal(
+                            "§b认知回廊 §8· §f隐藏机关已开启 · 全队 +30 MP · 解析层数清零"));
+                }
+            }
+            for (Mob mob : wave) {
+                if (mob instanceof TrialHumanoid humanoid
+                        && humanoid.getKind() == EnemyKind.M8_ANALYZER) {
+                    humanoid.resetAdaptiveArmor();
+                }
             }
         }
 

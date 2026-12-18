@@ -47,7 +47,9 @@ public final class EnemyProfile {
         /** S29 毁灭者壳·崩解者：M11 白名单破拆重型精英。 */
         M10_BREAKER("m10_breaker", true),
         /** S29 投机者壳·拾取者：抢夺场地临时资源并限时强化。 */
-        M11_SCAVENGER("m11_scavenger", true);
+        M11_SCAVENGER("m11_scavenger", true),
+        /** S30 沉思者壳·解析者：紫阶自适应解析护法的 M8 首领前哨。 */
+        M8_ANALYZER("m8_analyzer", true);
 
         private final String id;
         private final boolean implemented;
@@ -149,7 +151,9 @@ public final class EnemyProfile {
         /** M11 拾取者：低伏疾奔冲向场地未拾取临时资源点。 */
         SCAVENGER_SPRINT,
         /** M11 拾取者：10t 灵巧突刺斩击。 */
-        SCAVENGER_STRIKE;
+        SCAVENGER_STRIKE,
+        /** M8 解析者：紫阶解析施法前摇。 */
+        ANALYZER_CAST;
 
         public static CombatPose byName(String raw) {
             if (raw != null) {
@@ -163,7 +167,7 @@ public final class EnemyProfile {
         }
 
         public boolean isCast() {
-            return this == CAST_NORMAL || this == CAST_OVERDRAFT;
+            return this == CAST_NORMAL || this == CAST_OVERDRAFT || this == ANALYZER_CAST;
         }
     }
 
@@ -268,6 +272,9 @@ public final class EnemyProfile {
         // S29 M11_SCAVENGER：28 HP / 0.34 移速 / 5.0 伤害 / 10t 前摇 / 16t 冷却 / 2.5 格 / 2.2 格触发。
         put(new Entry(EnemyKind.M11_SCAVENGER, 28.0D, 0.34D, 5.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
                 10, 16, 2.5D, 2.2D, 0.0D, 0.0D, 0.0D));
+        // S30 M8_ANALYZER：56 HP / 0.22 移速 / 5.0 紫阶法术 / 120 MP / 紫阶 tier2 / 20t 前摇 / 24t 冷却。
+        put(new Entry(EnemyKind.M8_ANALYZER, 56.0D, 0.22D, 0.0D, 5.0D, 120.0D, 120.0D, 100.0D, 2,
+                20, 24, 0.0D, 0.0D, 30.0D, 16.0D, 0.6D));
     }
 
     private static void put(Entry entry) {
@@ -429,7 +436,7 @@ public final class EnemyProfile {
         }
     }
 
-    /** 调试命令 / 英文补全用的全部已实装 id（S29 起为 17 种）。 */
+    /** 调试命令 / 英文补全用的全部已实装 id（S30 起为 18 种）。 */
     public static List<String> playableIds() {
         List<String> ids = new ArrayList<>();
         for (EnemyKind kind : EnemyKind.values()) {

@@ -3,6 +3,7 @@ package com.ew.ew.client.enemy;
 import com.ew.ew.EWMod;
 import com.ew.ew.client.ClientStats;
 import com.ew.ew.client.RuneGeometry;
+import com.ew.ew.enemy.AdaptiveArmor;
 import com.ew.ew.enemy.EnemyLinks;
 import com.ew.ew.enemy.EnemyLock;
 import com.ew.ew.enemy.EnemyProfile;
@@ -103,18 +104,26 @@ public final class EnemyEffects {
         java.util.List<TrialHumanoid> supports = null;
         java.util.List<TrialHumanoid> archers = null;
         java.util.List<TrialHumanoid> buffedScavengers = null;
+        java.util.List<TrialHumanoid> analyzers = null;
         for (Entity entity : level.entitiesForRendering()) {
             if (!(entity instanceof TrialHumanoid humanoid) || !humanoid.isAlive()) {
                 continue;
             }
             CombatPose poseNow = humanoid.getCombatPose();
+            if (humanoid.getKind() == EnemyKind.M8_ANALYZER) {
+                if (analyzers == null) {
+                    analyzers = new ArrayList<>();
+                }
+                analyzers.add(humanoid);
+            }
             if (humanoid.getKind() == EnemyKind.M11_SCAVENGER && humanoid.isScavengerBuffed()) {
                 if (buffedScavengers == null) {
                     buffedScavengers = new ArrayList<>();
                 }
                 buffedScavengers.add(humanoid);
             }
-            if (poseNow == CombatPose.CAST_NORMAL || poseNow == CombatPose.CAST_OVERDRAFT) {
+            if (poseNow == CombatPose.CAST_NORMAL || poseNow == CombatPose.CAST_OVERDRAFT
+                    || poseNow == CombatPose.ANALYZER_CAST) {
                 if (casters == null) {
                     casters = new java.util.ArrayList<>();
                 }
@@ -192,7 +201,7 @@ public final class EnemyEffects {
 
         boolean drawWave = perceptionOn && wave > 0.0F && wave < 1.0F;
         if (telegraphs == null && casters == null && supports == null && archers == null
-                && buffedScavengers == null && residuals == null && !drawWave) {
+                && buffedScavengers == null && analyzers == null && residuals == null && !drawWave) {
             return;
         }
 
@@ -252,6 +261,12 @@ public final class EnemyEffects {
         if (buffedScavengers != null) {
             for (TrialHumanoid scav : buffedScavengers) {
                 drawScavengerBuffAura(lineVc, pose, camera.pos, scav, seconds, partialTick);
+            }
+        }
+        // S30 M8 解析者背后 3 枚悬浮自适应几何棱晶（按解析类别与层数 0..3 点亮对应枚数）。
+        if (analyzers != null) {
+            for (TrialHumanoid analyzer : analyzers) {
+                drawAnalyzerShards(lineVc, pose, camera.pos, analyzer, seconds, partialTick);
             }
         }
         // S26.2 低理智异常感知：玩家脚下扩散的淡紫扫描波 + 差异化异常真身残影（保留深度测试，不穿墙）。
@@ -1308,6 +1323,60 @@ public final class EnemyEffects {
         pose.translate(pos.x - cam.x, pos.y + 1.98D - cam.y, pos.z - cam.z);
         double bob = 0.28D + 0.04D * Math.sin(seconds * 6.5D);
         drawTriRing(vc, pose.last(), bob, 0.024D, 0xFFF2A6, 0.88F, 22);
+        pose.popPose();
+    }
+
+    /**
+     * S30 M8 解析者背后 3 枚悬浮自适应几何片：
+     * 未点亮呈暗石青线框；按当前解析层数（1..3）依次点亮为近战琥珀金 / 远程青蓝 / 法术紫晶，
+     * 远距一眼即可判断该切哪种伤害输出！
+     */
+    private static void drawAnalyzerShards(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                           TrialHumanoid mob, double seconds, float partialTick) {
+        Vec3 pos = mob.getPosition(partialTick);
+        double yaw = Math.toRadians(Mth.rotLerp(partialTick, mob.yBodyRotO, mob.yBodyRot));
+        double fx = -Math.sin(yaw);
+        double fz = Math.cos(yaw);
+        double rx = Math.cos(yaw);
+        double rz = Math.sin(yaw);
+        int stacks = mob.getAdaptStacks();
+        AdaptiveArmor.DamageCategory cat = mob.getAdaptCategory();
+        int litRgb = switch (cat) {
+            case MELEE -> 0xFFB84D;
+            case RANGED -> 0x5CEBF5;
+            case MAGIC -> 0xB07CFF;
+            default -> 0x9BB0C8;
+        };
+
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+        double[] sideOffsets = {-0.58D, 0.0D, 0.58D};
+        double[] yOffsets = {1.58D, 1.94D, 1.58D};
+        double[] backOffsets = {0.42D, 0.54D, 0.42D};
+
+        for (int i = 0; i < 3; i++) {
+            boolean lit = i < stacks;
+            int rgb = lit ? litRgb : 0x7A8BA3;
+            double alpha = lit ? 0.94D : 0.46D;
+            double bob = Math.sin(seconds * (lit ? 3.8D : 1.6D) + i * 2.1D) * 0.06D;
+            double cx = pos.x - fx * backOffsets[i] + rx * sideOffsets[i];
+            double cy = pos.y + yOffsets[i] + bob;
+            double cz = pos.z - fz * backOffsets[i] + rz * sideOffsets[i];
+            double h = lit ? 0.25D : 0.19D;
+            double w = lit ? 0.15D : 0.11D;
+            double hw = lit ? 0.022D : 0.015D;
+            // 菱形几何棱晶 4 条主边 + 中心亮点竖脊
+            double lx = cx - rx * w, lz = cz - rz * w;
+            double rrx = cx + rx * w, rrz = cz + rz * w;
+            drawRibbon(vc, mat, cam, cx, cy + h, cz, lx, cy, lz, hw, rgb, alpha);
+            drawRibbon(vc, mat, cam, cx, cy + h, cz, rrx, cy, rrz, hw, rgb, alpha);
+            drawRibbon(vc, mat, cam, cx, cy - h, cz, lx, cy, lz, hw, rgb, alpha);
+            drawRibbon(vc, mat, cam, cx, cy - h, cz, rrx, cy, rrz, hw, rgb, alpha);
+            if (lit) {
+                drawRibbon(vc, mat, cam, cx, cy - h * 0.55D, cz, cx, cy + h * 0.55D, cz, 0.024D, 0xFFFFFF, 0.85D);
+            }
+        }
         pose.popPose();
     }
 

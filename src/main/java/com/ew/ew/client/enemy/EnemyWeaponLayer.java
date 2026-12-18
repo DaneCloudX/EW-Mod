@@ -62,6 +62,7 @@ public final class EnemyWeaponLayer extends RenderLayer<HumanoidState, HumanoidM
             case M2_HEAVY, M2_OPPORTUNIST -> 1.5F;   // 巨剑感
             case M10_BREAKER -> 1.68F;               // 重型破拆巨斧
             case M11_SCAVENGER -> 0.85F;             // 轻捷黄铜短刃
+            case M8_ANALYZER -> 0.92F;               // 沉思者几何棱晶魔导具
             case M4_CASTER, M4_OVERDRAFT -> 1.18F;   // 法杖略大
             case M5_SUPPORT -> 1.28F;                // 发光圣典
             case M7_ARCHER, M7_EMPTY_STRING -> 1.12F;

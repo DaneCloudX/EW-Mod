@@ -117,6 +117,9 @@ public final class RoomDeviceRenderer {
                 case EVENT_OPTION -> drawEventOption(lineVc, pose, cam, d, continuousTick, seconds, true);
                 case R4_BREAKABLE -> drawBreakableCue(lineVc, pose, cam, d, seconds);
                 case R4_TEMP_CACHE -> drawTempCache(lineVc, pose, cam, d, continuousTick, seconds, true);
+                case R6_HIDDEN_SWITCH -> drawHiddenSwitch(lineVc, pose, cam, playerPos, d,
+                        seconds, perceptionOn, perceptionPulse);
+                case SCOUT_PING -> drawScoutPing(lineVc, pose, cam, d, seconds);
             }
         }
         // S28 R5 内外环地面清晰界环（存在未中断祭坛时显示；玩家踏出外环即轻脉动淡紫提示进内环）。
@@ -428,6 +431,119 @@ public final class RoomDeviceRenderer {
                     0.0D, 0.0D, 0.20D, 0.0D, -0.28D, 0.0D, mainRgb, a);
             pose.popPose();
         }
+    }
+
+    // ================================================================ S30 R6 双层认知隐藏机关 & 低理智共享标点
+
+    /**
+     * R6 隐藏认知机关（单套服务端碰撞，纯客户端高低理智双视野表现）：
+     * <ul>
+     *   <li>未触发且高理智：仅极近处（≤5 格）隐约可见极淡暗纹，不破坏秘密感；</li>
+     *   <li>未触发且低理智（异常感知激活）：浮现鲜明紫青几何错位框 + 地面侧廊引导双箭头指向机关；</li>
+     *   <li>任意队友触发后（SWITCH_TRIGGERED）：全员可见清亮青白已激活印记。</li>
+     * </ul>
+     */
+    private static void drawHiddenSwitch(VertexConsumer vc, PoseStack pose, Vec3 cam, Vec3 playerPos,
+                                         DeviceView d, double seconds,
+                                         boolean perceptionOn, float perceptionPulse) {
+        int fx = facingX(d.facingOrdinal());
+        int fz = facingZ(d.facingOrdinal());
+        if (d.state() == DeviceState.SWITCH_TRIGGERED) {
+            pose.pushPose();
+            pose.translate(d.x() + 0.5D - cam.x, d.y() + 2.25D - cam.y, d.z() + 0.5D - cam.z);
+            drawHorizontalRing(vc, pose.last(), 0.36D, 0.018D, 0x73ECF3, 0.85F, 24);
+            pose.popPose();
+            return;
+        }
+        double dist = Math.hypot((d.x() + 0.5D) - playerPos.x, (d.z() + 0.5D) - playerPos.z);
+        if (!perceptionOn) {
+            // 高理智仅在贴近 ≤5 格时给一丝极淡暗灰微纹，留出纯靠观察发现的公平性。
+            if (dist > 5.0D) {
+                return;
+            }
+            pose.pushPose();
+            pose.translate(d.x() + 0.5D + fx * 0.54D - cam.x, d.y() + 1.25D - cam.y, d.z() + 0.5D + fz * 0.54D - cam.z);
+            pose.mulPose(Axis.YP.rotation((float) Math.atan2(fx, fz)));
+            pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            int subtle = RuneGeometry.color(0x9CB2C4, 0.20D);
+            RuneGeometry.quad(vc, pose.last(), -0.18D, -0.015D, 0.18D, -0.015D, 0.18D, 0.015D, -0.18D, 0.015D, subtle);
+            pose.popPose();
+            return;
+        }
+        // 低理智异常感知视野：墙面几何错位紫青框 + 侧廊地面导向双箭头！
+        float intensity = 0.58F + 0.42F * Math.max(perceptionPulse, (float) (0.5D + 0.5D * Math.sin(seconds * 3.8D)));
+        double jitter = Math.sin(seconds * 7.0D + d.id()) * 0.04D;
+        pose.pushPose();
+        pose.translate(d.x() + 0.5D + fx * 0.58D - cam.x,
+                d.y() + 1.25D + jitter - cam.y,
+                d.z() + 0.5D + fz * 0.58D - cam.z);
+        pose.mulPose(Axis.YP.rotation((float) Math.atan2(fx, fz)));
+        pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+        PoseStack.Pose mat = pose.last();
+        int violet = RuneGeometry.color(0xC696FF, intensity * 0.90F);
+        int cyan = RuneGeometry.color(0x73ECF3, intensity * 0.95F);
+        for (int s : new int[]{-1, 1}) {
+            double o = s * 0.44D;
+            RuneGeometry.quad(vc, mat, -0.45D, o - 0.016D, 0.45D, o - 0.016D, 0.45D, o + 0.016D, -0.45D, o + 0.016D, violet);
+            RuneGeometry.quad(vc, mat, o - 0.016D, -0.45D, o + 0.016D, -0.45D, o + 0.016D, 0.45D, o - 0.016D, 0.45D, violet);
+        }
+        // 错位内菱形
+        RuneGeometry.quad(vc, mat, -0.22D, -0.02D, 0.22D, -0.02D, 0.22D, 0.02D, -0.22D, 0.02D, cyan);
+        RuneGeometry.quad(vc, mat, -0.02D, -0.22D, 0.02D, -0.22D, 0.02D, 0.22D, -0.02D, 0.22D, cyan);
+        pose.popPose();
+
+        // 地面认知路径引导环（沿同侧走廊 z = +3 与 z = -6 放两枚脉动光环，引导低理智侦察位走向机关）
+        for (int gz : new int[]{4, -6}) {
+            pose.pushPose();
+            pose.translate(d.x() + 0.5D - cam.x, RoomPlan.FLOOR_Y + 1.05D - cam.y, gz + 0.5D - cam.z);
+            drawHorizontalRing(vc, pose.last(), 0.52D, 0.032D, 0xC696FF, intensity * 0.72F, 20);
+            pose.popPose();
+        }
+    }
+
+    /** S30 低理智手动侦察标点：全队共享的高可见度 3D 棱锥光柱与剩余时间底环（只共享判断，不共享低理智视野）。 */
+    private static void drawScoutPing(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                      DeviceView d, double seconds) {
+        float ratio = d.durationTicks() > 0
+                ? Mth.clamp(d.interactionTicks() / (float) d.durationTicks(), 0.0F, 1.0F)
+                : 1.0F;
+        int rgb = switch (d.visualFlags() & 3) {
+            case 1 -> 0xFF6688; // 即将异化
+            case 2 -> 0x5CEBF5; // 异常装置
+            default -> 0xFFB866; // 可疑目标
+        };
+        double cx = d.x() + 0.5D;
+        double cy = d.y() + 0.08D;
+        double cz = d.z() + 0.5D;
+        float fade = Math.min(1.0F, ratio * 4.0F);
+
+        // 垂直细光柱 + 空中旋转菱标
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose wMat = pose.last();
+        drawRibbon(vc, wMat, cam, cx, cy, cz, cx, cy + 3.2D, cz, 0.038D, rgb, 0.42D * fade);
+        drawRibbon(vc, wMat, cam, cx, cy, cz, cx, cy + 3.2D, cz, 0.014D, 0xFFFFFF, 0.78D * fade);
+        double dy = cy + 2.45D + Math.sin(seconds * 4.5D) * 0.12D;
+        double spin = seconds * 2.6D;
+        double r = 0.28D;
+        double h = 0.42D;
+        for (int i = 0; i < 4; i++) {
+            double a = spin + i * Math.PI * 0.5D;
+            double b = a + Math.PI * 0.5D;
+            double ax = cx + Math.cos(a) * r, az = cz + Math.sin(a) * r;
+            double bx = cx + Math.cos(b) * r, bz = cz + Math.sin(b) * r;
+            drawRibbon(vc, wMat, cam, ax, dy, az, cx, dy + h, cz, 0.022D, rgb, 0.94D * fade);
+            drawRibbon(vc, wMat, cam, ax, dy, az, cx, dy - h, cz, 0.022D, rgb, 0.94D * fade);
+            drawRibbon(vc, wMat, cam, ax, dy, az, bx, dy, bz, 0.018D, 0xFFFFFF, 0.85D * fade);
+        }
+        pose.popPose();
+
+        // 地面倒计时弧环
+        pose.pushPose();
+        pose.translate(cx - cam.x, cy - cam.y, cz - cam.z);
+        drawHorizontalArc(vc, pose.last(), 0.0D, Math.PI * 2.0D * ratio,
+                0.54D, 0.62D, 24, rgb, 0.85F * fade);
+        pose.popPose();
     }
 
     private static double distSqTo(Vec3 cam, DeviceView d) {

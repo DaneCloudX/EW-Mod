@@ -51,7 +51,11 @@ public final class RoomDevices {
         /** S29 白名单预设脆弱结构（只能被 M10 崩解者砸坏）。 */
         R4_BREAKABLE,
         /** S29 场地临时资源点（玩家与 M11 开场竞速）。 */
-        R4_TEMP_CACHE
+        R4_TEMP_CACHE,
+        /** S30 R6 隐藏认知机关（全队共享触发）。 */
+        R6_HIDDEN_SWITCH,
+        /** S30 低理智手动侦察标点（8 秒自动过期）。 */
+        SCOUT_PING
     }
 
     public enum DeviceState {
@@ -91,7 +95,13 @@ public final class RoomDevices {
         /** S29：资源点已被玩家拾取。 */
         CACHE_COLLECTED,
         /** S29：资源点已被 M11 吃掉。 */
-        CACHE_CONSUMED_BY_MOB
+        CACHE_CONSUMED_BY_MOB,
+        /** S30：R6 隐藏机关尚未触发。 */
+        SWITCH_CONCEALED,
+        /** S30：R6 隐藏机关已触发（共享阵营幂等）。 */
+        SWITCH_TRIGGERED,
+        /** S30：侦察标点生效中。 */
+        PING_ACTIVE
     }
 
     public enum Action {
@@ -108,6 +118,41 @@ public final class RoomDevices {
                 return null;
             }
             return values[ordinal];
+        }
+    }
+
+    /** S30 低理智侦察位的手动标点类型（不共享视野，只共享标记）。 */
+    public enum PingKind {
+        SUSPICIOUS_TARGET("target", "可疑目标"),
+        IMMINENT_MUTATION("mutation", "即将异化"),
+        ANOMALOUS_DEVICE("device", "异常装置");
+
+        private final String id;
+        private final String title;
+
+        PingKind(String id, String title) {
+            this.id = id;
+            this.title = title;
+        }
+
+        public String id() {
+            return id;
+        }
+
+        public String title() {
+            return title;
+        }
+
+        public static PingKind byId(String raw) {
+            if (raw == null) {
+                return null;
+            }
+            for (PingKind kind : values()) {
+                if (kind.id.equals(raw)) {
+                    return kind;
+                }
+            }
+            return null;
         }
     }
 
@@ -178,6 +223,11 @@ public final class RoomDevices {
     public static final double CACHE_MANA = 20.0D;
     public static final float CACHE_HEALTH = 4.0F;
     public static final double CACHE_SANITY = 8.0D;
+    /** S30 R6 隐藏认知机关：30 MP 团队奖励、3.8 格右键范围。 */
+    public static final double HIDDEN_SWITCH_MANA = 30.0D;
+    public static final int SCOUT_PING_DURATION_TICKS = 160;
+    public static final int MAX_SCOUT_PINGS_PER_SENDER = 3;
+    public static final double SCOUT_SANITY_THRESHOLD = 0.70D;
 
     private static final double EPS = 1.0E-9D;
 
@@ -225,6 +275,10 @@ public final class RoomDevices {
     public record BrokenStructure(int deviceId, int breakableIndex) {
     }
 
+    /** R6 任一玩家触发的全队共享隐藏认知机关。 */
+    public record HiddenSwitchTrigger(int deviceId, int switchIndex, int playerId) {
+    }
+
     /**
      * 一次 tick / 一次交互产生的外部效果。运行时不直接改状态，只消费本对象。
      * 字段默认值 = 无效果（0 / 空表 / -1）。
@@ -236,6 +290,7 @@ public final class RoomDevices {
         private final List<EventSelection> eventSelections = new ArrayList<>();
         private final List<CachePickup> cachePickups = new ArrayList<>();
         private final List<BrokenStructure> brokenStructures = new ArrayList<>();
+        private final List<HiddenSwitchTrigger> hiddenSwitchTriggers = new ArrayList<>();
         private final List<Integer> observationsCompleted = new ArrayList<>();
         private boolean allObservationDisabled;
         private boolean shatterDrainEnemyMana;
@@ -271,6 +326,10 @@ public final class RoomDevices {
             return Collections.unmodifiableList(brokenStructures);
         }
 
+        public List<HiddenSwitchTrigger> hiddenSwitchTriggers() {
+            return Collections.unmodifiableList(hiddenSwitchTriggers);
+        }
+
         /** 本 tick 所有 R1 观测装置首次全部进入 DISABLED（仅触发一次）。 */
         public boolean allObservationDisabled() {
             return allObservationDisabled;
@@ -298,7 +357,8 @@ public final class RoomDevices {
         public boolean isEmpty() {
             return ambushes.isEmpty() && supplies.isEmpty() && basinGrants.isEmpty()
                     && eventSelections.isEmpty() && cachePickups.isEmpty()
-                    && brokenStructures.isEmpty() && observationsCompleted.isEmpty()
+                    && brokenStructures.isEmpty() && hiddenSwitchTriggers.isEmpty()
+                    && observationsCompleted.isEmpty()
                     && !allObservationDisabled && !shatterDrainEnemyMana
                     && enemyManaPerEnemy == 0.0D && playerManaGrant == 0.0D;
         }
@@ -366,9 +426,12 @@ public final class RoomDevices {
     private boolean shatterPending;
     /** 最近一次交互 / tick 的服务端 gameTime；interruptChannel(playerId) 的契约不带时刻。 */
     private long lastTick;
+    /** 动态侦察标点使用高段 id，绝不与静态房间装置 id（0..）冲突。 */
+    private int nextPingDeviceId = 1_000_000;
 
     private RoomDevices(List<Device> devices) {
-        this.devices = List.copyOf(devices);
+        // SCOUT_PING 是运行期动态增删的只读 DeviceView 源；静态 0.. 装置仍由工厂确定性生成。
+        this.devices = new ArrayList<>(devices);
     }
 
     // ------------------------------------------------------------ 工厂
@@ -383,6 +446,7 @@ public final class RoomDevices {
             case R5_PRAYER_HALL -> r5();
             case EVENT_CHAMBER -> event(RunEventState.EventKind.pickForSeed(spec.seed()));
             case R4_FREIGHT_SHAFT -> r4();
+            case R6_COGNITION_CORRIDOR -> r6();
             case LEGACY -> new RoomDevices(List.of());
         };
     }
@@ -490,6 +554,18 @@ public final class RoomDevices {
         return new RoomDevices(list);
     }
 
+    /** S30 R6 回廊：id0 西隐藏机关、id1 东隐藏机关（visualFlags=switchIndex，初始 CONCEALED）。 */
+    public static RoomDevices r6() {
+        List<Device> list = new ArrayList<>(2);
+        for (int i = 0; i < RoomPlan.R6_SWITCHES.size(); i++) {
+            RoomPlan.Anchor anchor = RoomPlan.R6_SWITCHES.get(i);
+            list.add(new Device(i, DeviceType.R6_HIDDEN_SWITCH, anchor.x(), anchor.y(),
+                    anchor.z(), anchor.facingOrdinal(), false, DeviceState.SWITCH_CONCEALED,
+                    0, 0.0D, i));
+        }
+        return new RoomDevices(list);
+    }
+
     /** 事件房选项工厂：按事件类型的 2 / 3 个冻结锚点生成，选项元数据编码在 visualFlags。 */
     public static RoomDevices event(RunEventState.EventKind kind) {
         Objects.requireNonNull(kind, "kind");
@@ -558,10 +634,18 @@ public final class RoomDevices {
     }
 
     private Device find(int deviceId) {
-        if (deviceId < 0 || deviceId >= devices.size()) {
-            return null;
+        if (deviceId >= 0 && deviceId < devices.size()) {
+            Device indexed = devices.get(deviceId);
+            if (indexed.id == deviceId) {
+                return indexed;
+            }
         }
-        return devices.get(deviceId);
+        for (Device d : devices) {
+            if (d.id == deviceId) {
+                return d;
+            }
+        }
+        return null;
     }
 
     /** 至少存在一处 R1 观测装置，且全部已 DISABLED。 */
@@ -756,6 +840,47 @@ public final class RoomDevices {
         return true;
     }
 
+    // ---- S30 R6 低理智手动侦察标点
+
+    /**
+     * 低理智侦察位放置 8 秒共享标点。理智比例 >=70% / NaN / 非法参数直接拒绝；
+     * 同一发送者最多同时 3 个，超限时先顶掉其最旧的一个。
+     */
+    public boolean addScoutPing(int senderEntityId, PingKind kind, int x, int y, int z,
+                                double senderSanityRatio) {
+        if (senderEntityId < 0 || kind == null || !Double.isFinite(senderSanityRatio)
+                || senderSanityRatio >= SCOUT_SANITY_THRESHOLD) {
+            return false;
+        }
+        List<Device> mine = new ArrayList<>();
+        for (Device d : devices) {
+            if (d.type == DeviceType.SCOUT_PING && d.targetEntityId == senderEntityId) {
+                mine.add(d);
+            }
+        }
+        while (mine.size() >= MAX_SCOUT_PINGS_PER_SENDER) {
+            Device oldest = mine.remove(0);
+            devices.remove(oldest);
+        }
+        Device ping = new Device(nextPingDeviceId++, DeviceType.SCOUT_PING, x, y, z, 0,
+                false, DeviceState.PING_ACTIVE, SCOUT_PING_DURATION_TICKS, 0.0D, kind.ordinal());
+        ping.targetEntityId = senderEntityId;
+        ping.interactionTicks = SCOUT_PING_DURATION_TICKS;
+        ping.stateStartTick = lastTick;
+        devices.add(ping);
+        return true;
+    }
+
+    public int scoutPingCountForSender(int senderEntityId) {
+        int count = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.SCOUT_PING && d.targetEntityId == senderEntityId) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /** 只测观察用：内部真伪，绝不进 view。 */
     boolean isMimic(int deviceId) {
         Device d = find(deviceId);
@@ -790,6 +915,10 @@ public final class RoomDevices {
                 // S29：白名单结构只能由 M10 重砸回调破拆，玩家右键无效。
             }
             case R4_TEMP_CACHE -> useCache(d, playerId, distance, now, events);
+            case R6_HIDDEN_SWITCH -> useHiddenSwitch(d, playerId, distance, now, events);
+            case SCOUT_PING -> {
+                // S30：侦察标点只由 /ew ping 命令创建，不能右键改状态。
+            }
         }
         return events;
     }
@@ -963,6 +1092,22 @@ public final class RoomDevices {
         events.cachePickups.add(new CachePickup(d.id, playerId));
     }
 
+    private void useHiddenSwitch(Device d, int playerId, double distance, long now, Events events) {
+        if (d.type != DeviceType.R6_HIDDEN_SWITCH || d.state != DeviceState.SWITCH_CONCEALED) {
+            return;
+        }
+        if (!(distance >= 0.0D) || !Double.isFinite(distance)
+                || distance > CHANNEL_START_RANGE) {
+            return;
+        }
+        d.state = DeviceState.SWITCH_TRIGGERED;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.interactionTicks = 1;
+        d.durationTicks = 1;
+        events.hiddenSwitchTriggers.add(new HiddenSwitchTrigger(d.id, d.visualFlags & 0xF, playerId));
+    }
+
     // ---- R2 四态
 
     /** 普通右键循环：HOLD → CUT → TRANSFER → HOLD（DESTROYED 永久拒绝）。 */
@@ -1097,7 +1242,12 @@ public final class RoomDevices {
         Objects.requireNonNull(input, "input");
         lastTick = now;
         Events events = new Events();
-        for (Device d : devices) {
+        for (Device d : List.copyOf(devices)) {
+            if (d.type == DeviceType.SCOUT_PING) {
+                d.interactionTicks = Math.max(0, d.interactionTicks - 1);
+                d.durationTicks = Math.max(0, d.durationTicks - 1);
+                continue;
+            }
             switch (d.type) {
                 case R1_OBSERVATION -> tickObservation(d, now, input, events);
                 case R2_POWER_ARRAY -> tickPower(d, now, events);
@@ -1112,8 +1262,13 @@ public final class RoomDevices {
                 case R4_BREAKABLE, R4_TEMP_CACHE -> {
                     // S29：破拆只由 M10 的 onBreakerSlam 回调，资源点只由玩家 / M11 即时消费。
                 }
+                case R6_HIDDEN_SWITCH -> {
+                    // S30：隐藏机关只由玩家一次性右键触发，全队共享状态。
+                }
             }
         }
+        devices.removeIf(d -> d.type == DeviceType.SCOUT_PING
+                && (d.interactionTicks <= 0 || d.durationTicks <= 0));
         if (shatterPending) {
             shatterPending = false;
             events.shatterDrainEnemyMana = true;

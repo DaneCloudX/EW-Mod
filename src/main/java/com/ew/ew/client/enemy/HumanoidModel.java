@@ -114,6 +114,20 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
                 setupCast(state, true);
                 return;
             }
+            case ANALYZER_CAST -> {
+                // S30 M8 解析者：端庄挺立，右手平举棱晶魔导具解析采样、左手悬空微展。
+                float pulse = Mth.sin(t * 0.22F);
+                poseTorso(-0.04F, 0.14F);
+                this.rightArm.xRot = -1.42F + 0.05F * pulse;
+                this.rightArm.yRot = -0.18F;
+                this.rightArm.zRot = 0.08F;
+                this.leftArm.xRot = -0.88F - 0.06F * pulse;
+                this.leftArm.yRot = 0.36F;
+                this.leftArm.zRot = -0.22F;
+                this.rightLeg.xRot = legSwing * 0.65F;
+                this.leftLeg.xRot = -legSwing * 0.65F;
+                return;
+            }
             case SUPPORT_CHANT -> {
                 setupSupport(state, legSwing, t);
                 return;

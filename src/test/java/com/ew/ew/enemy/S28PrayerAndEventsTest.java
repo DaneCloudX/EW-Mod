@@ -48,7 +48,7 @@ class S28PrayerAndEventsTest {
 
     @Test
     void s28EnemyProfilesPosesVariantAndPerceptionAreFrozen() {
-        assertEquals(17, EnemyKind.values().length);
+        assertEquals(18, EnemyKind.values().length);
         assertEquals(List.of("m6_eroder", "m6_hollow", "m9_sufferer"),
                 List.of(EnemyKind.M6_ERODER.id(), EnemyKind.M6_HOLLOW.id(),
                         EnemyKind.M9_SUFFERER.id()));
@@ -521,21 +521,23 @@ class S28PrayerAndEventsTest {
             assertEquals(kind, EventKind.byId(kind.id()));
             assertEquals(kind, EventKind.byOrdinal(kind.ordinal()));
             assertNotNull(kind.id());
-            assertEquals(2 + (kind == EventKind.OBSERVATION_EXPERIMENT ? 1 : 0),
+            assertEquals(2 + (kind == EventKind.OBSERVATION_EXPERIMENT
+                            || kind == EventKind.INCOMPLETE_RECORD
+                            || kind == EventKind.FAULTY_SUPPLY ? 1 : 0),
                     kind.optionCount());
         }
         assertNull(EventKind.byId("unknown"));
         assertNull(EventKind.byId(null));
         assertNull(EventKind.byOrdinal(-1));
-        assertNull(EventKind.byOrdinal(4));
+        assertNull(EventKind.byOrdinal(8));
         boolean[] seen = new boolean[EventKind.values().length];
-        for (long seed = 0; seed < 32; seed++) {
+        for (long seed = 0; seed < 256; seed++) {
             EventKind picked = EventKind.pickForSeed(seed);
             assertEquals(picked, EventKind.pickForSeed(seed));
             seen[picked.ordinal()] = true;
         }
         for (boolean hit : seen) {
-            assertTrue(hit, "all four event kinds should be reachable across seeds");
+            assertTrue(hit, "all eight event kinds should be reachable across seeds");
         }
     }
 

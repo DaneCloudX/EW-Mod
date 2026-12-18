@@ -87,6 +87,9 @@ public final class DeviceInteractionHud implements GuiLayer {
         int totalBreakables = 0;
         int cachesTaken = 0;
         int totalCaches = 0;
+        int switchesOpened = 0;
+        int totalSwitches = 0;
+        DeviceView latestPing = null;
         int disabledNow = 0;
         DeviceView channeling = null;
         RunEventState.EventKind activeEvent = null;
@@ -116,6 +119,11 @@ public final class DeviceInteractionHud implements GuiLayer {
             } else if (d.type() == DeviceType.R4_TEMP_CACHE) {
                 totalCaches++;
                 if (d.state() == DeviceState.CACHE_COLLECTED) cachesTaken++;
+            } else if (d.type() == DeviceType.R6_HIDDEN_SWITCH) {
+                totalSwitches++;
+                if (d.state() == DeviceState.SWITCH_TRIGGERED) switchesOpened++;
+            } else if (d.type() == DeviceType.SCOUT_PING && d.state() == DeviceState.PING_ACTIVE) {
+                latestPing = d;
             }
         }
         int counterDone = totalAltars > 0 ? altarsDisrupted : records;
@@ -135,9 +143,17 @@ public final class DeviceInteractionHud implements GuiLayer {
             g.text(font, summary, g.guiWidth() - font.width(summary) - 9, 9, 0xE6FFE082, true);
             lastRecords = -1;
             recordFlashUntil = 0;
+        } else if (totalSwitches > 0) {
+            String summary = "◇ 认知机关 " + switchesOpened + "/" + totalSwitches;
+            g.text(font, summary, g.guiWidth() - font.width(summary) - 9, 9, 0xE6C696FF, true);
+            lastRecords = -1;
+            recordFlashUntil = 0;
         } else {
             lastRecords = -1;
             recordFlashUntil = 0;
+        }
+        if (latestPing != null) {
+            renderScoutPingCallout(g, font, latestPing);
         }
         if (ClientRoomStore.roomKind() == RoomPlan.RoomKind.EVENT_CHAMBER && activeEvent != null) {
             renderEventHeader(g, font, cx, activeEvent);
@@ -227,7 +243,39 @@ public final class DeviceInteractionHud implements GuiLayer {
                 };
                 g.text(font, tip, cx - font.width(tip) / 2, cy + 22, col, true);
             }
+            case R6_HIDDEN_SWITCH -> {
+                String tip = aimed.state() == DeviceState.SWITCH_CONCEALED
+                        ? "◇ [右键] 激活认知机关（开捷径 + 清零解析层）"
+                        : "✓ 认知机关已激活";
+                int col = aimed.state() == DeviceState.SWITCH_CONCEALED ? 0xF0C696FF : 0xAA73ECF3;
+                g.text(font, tip, cx - font.width(tip) / 2, cy + 22, col, true);
+            }
+            case SCOUT_PING -> {
+                // 标点纯展示，不拦截准星交互。
+            }
         }
+    }
+
+    private static void renderScoutPingCallout(GuiGraphicsExtractor g, Font font, DeviceView ping) {
+        RoomDevices.PingKind[] pingValues = RoomDevices.PingKind.values();
+        int idx = ping.visualFlags() & 3;
+        RoomDevices.PingKind kind = (idx >= 0 && idx < pingValues.length)
+                ? pingValues[idx] : RoomDevices.PingKind.SUSPICIOUS_TARGET;
+        String key = switch (kind) {
+            case IMMINENT_MUTATION -> "ew.ping.mutation";
+            case ANOMALOUS_DEVICE -> "ew.ping.device";
+            default -> "ew.ping.target";
+        };
+        int col = switch (kind) {
+            case IMMINENT_MUTATION -> 0xFFFF7A96;
+            case ANOMALOUS_DEVICE -> 0xFF5CEBF5;
+            default -> 0xFFFFC273;
+        };
+        int secs = Math.max(1, (ping.interactionTicks() + 19) / 20);
+        Component line = Component.translatable(key).append(" · " + secs + "s");
+        int w = font.width(line) + 12;
+        HudKit.panel(g, 10, 10, w, 13, 3);
+        g.text(font, line, 16, 12, col, true);
     }
 
     private static void renderEventHeader(GuiGraphicsExtractor g, Font font, int cx,
@@ -382,6 +430,8 @@ public final class DeviceInteractionHud implements GuiLayer {
             case EVENT_OPTION -> d.state() == DeviceState.EVENT_AVAILABLE;
             case R4_TEMP_CACHE -> d.state() == DeviceState.CACHE_AVAILABLE;
             case R4_BREAKABLE -> false;
+            case R6_HIDDEN_SWITCH -> d.state() == DeviceState.SWITCH_CONCEALED;
+            case SCOUT_PING -> false;
         };
     }
 }

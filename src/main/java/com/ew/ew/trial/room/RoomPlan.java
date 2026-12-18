@@ -62,7 +62,9 @@ public final class RoomPlan {
         /** S28 事件房：四选一抉择，LAST_CAST A 还有半血伏击。 */
         EVENT_CHAMBER,
         /** S29 崩塌式运输井：三层垂直结构 + 白名单可破坏捷径。 */
-        R4_FREIGHT_SHAFT
+        R4_FREIGHT_SHAFT,
+        /** S30 双层认知回廊：同碰撞异视野 + 全队共享隐藏机关。 */
+        R6_COGNITION_CORRIDOR
     }
 
     /**
@@ -89,7 +91,8 @@ public final class RoomPlan {
     public static boolean usesDevices(RoomKind kind) {
         return kind == RoomKind.R1_OBSERVATION || kind == RoomKind.R2_POWER
                 || kind == RoomKind.R3_SILENT_WARD || kind == RoomKind.R5_PRAYER_HALL
-                || kind == RoomKind.EVENT_CHAMBER || kind == RoomKind.R4_FREIGHT_SHAFT;
+                || kind == RoomKind.EVENT_CHAMBER || kind == RoomKind.R4_FREIGHT_SHAFT
+                || kind == RoomKind.R6_COGNITION_CORRIDOR;
     }
 
     /**
@@ -100,9 +103,18 @@ public final class RoomPlan {
         return (mix(seed ^ 0x1F83D9ABFB41BD6BL) & 1L) != 0L;
     }
 
+    /** S30 RELAY 种子轮换：50% R1 观测廊，50% R6 双层认知回廊；不改 forSite(RELAY)。 */
+    public static boolean relayUsesCognitionCorridor(long seed) {
+        return (mix(seed ^ 0xBB67AE8584CAA73BL) & 1L) != 0L;
+    }
+
     /** S29 正式试炼的房间类型解析；VAULT 可按 seed 切换 R2 / R4，其余委托 forSite。 */
     public static RoomKind resolveSiteKind(TrialRun.Room site, long seed) {
         Objects.requireNonNull(site, "site");
+        if (site == TrialRun.Room.RELAY) {
+            return relayUsesCognitionCorridor(seed)
+                    ? RoomKind.R6_COGNITION_CORRIDOR : RoomKind.R1_OBSERVATION;
+        }
         if (site == TrialRun.Room.VAULT) {
             return vaultUsesFreightShaft(seed) ? RoomKind.R4_FREIGHT_SHAFT : RoomKind.R2_POWER;
         }
@@ -283,6 +295,33 @@ public final class RoomPlan {
     public static final Point R4_STRIKER = new Point(-4.5D, 65.0D, -3.5D);
     public static final Point R4_ARCHER = new Point(0.5D, 71.0D, -10.5D);
 
+    // ------------------------------------------------------------ R6 双层认知回廊
+
+    public static final Anchor R6_SWITCH_WEST = new Anchor(-11, 65, -2, 1);
+    public static final Anchor R6_SWITCH_EAST = new Anchor(11, 65, -2, 3);
+    public static final List<Anchor> R6_SWITCHES = List.of(
+            R6_SWITCH_WEST, R6_SWITCH_EAST);
+
+    public static final Point R6_ANALYZER = new Point(0.5D, 65.0D, -5.5D);
+    public static final Point R6_WARDEN = new Point(-3.5D, 65.0D, -1.5D);
+    public static final Point R6_CASTER = new Point(4.5D, 65.0D, -6.5D);
+    public static final Point R6_ERODER = new Point(-4.5D, 65.0D, 3.5D);
+
+    /** 隐藏机关对应物理捷径门方块组：西 x=-9 / 东 x=9，y65..67，z-3..-1。 */
+    public static List<int[]> r6GateBlocks(int switchIndex) {
+        if (switchIndex != 0 && switchIndex != 1) {
+            return List.of();
+        }
+        int x = switchIndex == 0 ? -9 : 9;
+        List<int[]> out = new ArrayList<>(9);
+        for (int y = 65; y <= 67; y++) {
+            for (int z = -3; z <= -1; z++) {
+                out.add(new int[]{x, y, z});
+            }
+        }
+        return List.copyOf(out);
+    }
+
     /** S29 纯逻辑 BFS 图节点：8 个永备核心点 + 3 个可选白名单捷径。 */
     public enum R4Node {
         SPAWN,
@@ -462,6 +501,11 @@ public final class RoomPlan {
         return new Spec(TrialRun.Room.VAULT, seed, RoomKind.R4_FREIGHT_SHAFT);
     }
 
+    /** S30 R6 回廊：保留 RELAY 站点名，显式覆盖 RoomKind 为 R6_COGNITION_CORRIDOR。 */
+    public static Spec cognitionSpec(long seed) {
+        return new Spec(TrialRun.Room.RELAY, seed, RoomKind.R6_COGNITION_CORRIDOR);
+    }
+
     // ------------------------------------------------------------ 确定性布局
 
     /** SplitMix64 finalizer：跨 JVM / 跨平台稳定，不像 String#hashCode 那样依赖实现细节。 */
@@ -521,6 +565,15 @@ public final class RoomPlan {
         return candidate;
     }
 
+    /** 调试房 {@code /ew debug room r6} 默认 seed：第一个会走 R6 的 RELAY 确定性种子。 */
+    public static long r6DebugSeed() {
+        long candidate = 0L;
+        while (!relayUsesCognitionCorridor(candidate)) {
+            candidate++;
+        }
+        return candidate;
+    }
+
     /**
      * R5 默认波次（已按进度应用 S27 变体曲线）。两名 M6_ERODER 中最多替换一只，
      * 至少留一只原版教学样本；M9 与 M4_OVERDRAFT 不参与变体。
@@ -542,6 +595,21 @@ public final class RoomPlan {
     /** R4 波次：高台 M7 走通用变体曲线，M10/M11/M3 原型不变。 */
     public static List<Spawn> r4Spawns(long seed, double actProgress01) {
         List<Spawn> base = spawns(RoomKind.R4_FREIGHT_SHAFT);
+        List<EnemyKind> kinds = new ArrayList<>(base.size());
+        for (Spawn spawn : base) {
+            kinds.add(spawn.kind());
+        }
+        List<EnemyKind> resolved = EnemyProfile.applyVariantCurve(kinds, actProgress01, seed);
+        List<Spawn> out = new ArrayList<>(base.size());
+        for (int i = 0; i < base.size(); i++) {
+            out.add(new Spawn(resolved.get(i), base.get(i).at()));
+        }
+        return List.copyOf(out);
+    }
+
+    /** R6 波次：M8 与 M13 固定原型；M4_CASTER / M6_ERODER 走通用变体曲线。 */
+    public static List<Spawn> r6Spawns(long seed, double actProgress01) {
+        List<Spawn> base = spawns(RoomKind.R6_COGNITION_CORRIDOR);
         List<EnemyKind> kinds = new ArrayList<>(base.size());
         for (Spawn spawn : base) {
             kinds.add(spawn.kind());
@@ -586,6 +654,7 @@ public final class RoomPlan {
                     R3_M12_TERMINAL.facingOrdinal(), r3TerminalIsMimic(seed)));
             case R5_PRAYER_HALL, EVENT_CHAMBER -> List.of();
             case R4_FREIGHT_SHAFT -> List.of();
+            case R6_COGNITION_CORRIDOR -> List.of();
             case LEGACY -> List.of();
         };
     }
@@ -626,6 +695,11 @@ public final class RoomPlan {
                     new Spawn(EnemyKind.M11_SCAVENGER, R4_SCAVENGER),
                     new Spawn(EnemyKind.M3_STRIKER, R4_STRIKER),
                     new Spawn(EnemyKind.M7_ARCHER, R4_ARCHER));
+            case R6_COGNITION_CORRIDOR -> List.of(
+                    new Spawn(EnemyKind.M8_ANALYZER, R6_ANALYZER),
+                    new Spawn(EnemyKind.M13_WARDEN, R6_WARDEN),
+                    new Spawn(EnemyKind.M4_CASTER, R6_CASTER),
+                    new Spawn(EnemyKind.M6_ERODER, R6_ERODER));
             case LEGACY -> List.of();
         };
     }
