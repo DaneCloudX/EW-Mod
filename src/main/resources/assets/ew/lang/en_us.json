@@ -288,5 +288,9 @@
   "entity.ew.trial_humanoid.m4_caster": "Tier Caster",
   "entity.ew.trial_humanoid.m4_overdraft": "Overdraft Caster",
   "entity.ew.trial_humanoid.m5_support": "Codex Support Acolyte",
-  "entity.ew.trial_humanoid.m7_archer": "Relc Observation Longbowman"
+  "entity.ew.trial_humanoid.m7_archer": "Relc Observation Longbowman",
+  "entity.ew.trial_humanoid.m7_empty_string": "Opportunist Shell — Empty String",
+  "entity.ew.trial_humanoid.m13_warden": "Longsword Warden",
+  "entity.ew.trial_humanoid.m3_striker": "Relc Swift Striker Prototype",
+  "entity.ew.trial_humanoid.passive_patient": "Silent Ward Patient"
 }

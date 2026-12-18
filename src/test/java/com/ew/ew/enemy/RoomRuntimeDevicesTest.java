@@ -81,7 +81,8 @@ class RoomRuntimeDevicesTest {
     void siteMappingFollowsTheS263Contract() {
         assertEquals(RoomPlan.RoomKind.R1_OBSERVATION, RoomPlan.forSite(TrialRun.Room.RELAY));
         assertEquals(RoomPlan.RoomKind.R2_POWER, RoomPlan.forSite(TrialRun.Room.VAULT));
-        for (TrialRun.Room legacy : List.of(TrialRun.Room.ENTRY, TrialRun.Room.INFIRMARY,
+        assertEquals(RoomPlan.RoomKind.R3_SILENT_WARD, RoomPlan.forSite(TrialRun.Room.INFIRMARY));
+        for (TrialRun.Room legacy : List.of(TrialRun.Room.ENTRY,
                 TrialRun.Room.NEST, TrialRun.Room.CORE)) {
             assertEquals(RoomPlan.RoomKind.LEGACY, RoomPlan.forSite(legacy), legacy.name());
         }
@@ -89,6 +90,7 @@ class RoomRuntimeDevicesTest {
         assertEquals(RoomPlan.RoomKind.R2_POWER, new RoomPlan.Spec(TrialRun.Room.VAULT, 7L).kind());
         assertTrue(RoomPlan.usesDevices(RoomPlan.RoomKind.R1_OBSERVATION));
         assertTrue(RoomPlan.usesDevices(RoomPlan.RoomKind.R2_POWER));
+        assertTrue(RoomPlan.usesDevices(RoomPlan.RoomKind.R3_SILENT_WARD));
         assertFalse(RoomPlan.usesDevices(RoomPlan.RoomKind.LEGACY));
     }
 
@@ -817,11 +819,13 @@ class RoomRuntimeDevicesTest {
         assertEquals(List.of("id", "type", "x", "y", "z", "facingOrdinal", "state", "stateStartTick",
                         "interactionTicks", "durationTicks", "targetEntityId", "visualFlags", "energyRatio"),
                 Arrays.stream(DeviceView.class.getRecordComponents()).map(c -> c.getName()).toList());
-        assertEquals(List.of("R1_OBSERVATION", "R2_POWER_ARRAY", "M12_TERMINAL"),
+        assertEquals(List.of("R1_OBSERVATION", "R2_POWER_ARRAY", "M12_TERMINAL",
+                        "R3_RECORD_TERMINAL"),
                 Arrays.stream(DeviceType.values()).map(Enum::name).toList());
         assertEquals(List.of("ACTIVE", "CHANNELING", "DISABLED",
                         "POWER_HOLD", "POWER_CUT", "POWER_TRANSFER", "POWER_DESTROYED",
-                        "TERMINAL_IDLE", "TERMINAL_ARMED", "TERMINAL_TRIGGERED", "TERMINAL_USED"),
+                        "TERMINAL_IDLE", "TERMINAL_ARMED", "TERMINAL_TRIGGERED", "TERMINAL_USED",
+                        "RECORD_UNREAD", "RECORD_COLLECTED"),
                 Arrays.stream(DeviceState.values()).map(Enum::name).toList());
         assertEquals(List.of("INTERACT", "SET_HOLD", "SET_CUT", "SET_TRANSFER", "SET_DESTROY", "ARM_BACK"),
                 Arrays.stream(Action.values()).map(Enum::name).toList());

@@ -16,7 +16,7 @@ import net.minecraft.world.phys.AABB;
  * 不允许再各自硬编码一套。
  *
  * <p>冻结空间：{@code x ∈ [-15, 15]}、{@code z ∈ [-15, 15]}、{@code y ∈ [64, 78]}，
- * 即 31×31×15；北墙终端统一在 {@code z = -15}。
+ * 即 31×31×15；北墙终端统一在 {@code z = -15}。S27 的 R3 静默病房沿用同一空间。
  */
 public final class RoomPlan {
 
@@ -52,7 +52,8 @@ public final class RoomPlan {
     public enum RoomKind {
         LEGACY,
         R1_OBSERVATION,
-        R2_POWER
+        R2_POWER,
+        R3_SILENT_WARD
     }
 
     /**
@@ -60,7 +61,8 @@ public final class RoomPlan {
      * <ul>
      *   <li>{@code RELAY} → R1 交叉观测廊</li>
      *   <li>{@code VAULT} → R2 过载供能室</li>
-     *   <li>其余（ENTRY / INFIRMARY / NEST / CORE）→ LEGACY</li>
+     *   <li>{@code INFIRMARY} → S27 R3 静默病房</li>
+     *   <li>其余（ENTRY / NEST / CORE）→ LEGACY</li>
      * </ul>
      */
     public static RoomKind forSite(TrialRun.Room site) {
@@ -68,12 +70,14 @@ public final class RoomPlan {
         return switch (site) {
             case RELAY -> RoomKind.R1_OBSERVATION;
             case VAULT -> RoomKind.R2_POWER;
-            case ENTRY, INFIRMARY, NEST, CORE -> RoomKind.LEGACY;
+            case INFIRMARY -> RoomKind.R3_SILENT_WARD;
+            case ENTRY, NEST, CORE -> RoomKind.LEGACY;
         };
     }
 
     public static boolean usesDevices(RoomKind kind) {
-        return kind == RoomKind.R1_OBSERVATION || kind == RoomKind.R2_POWER;
+        return kind == RoomKind.R1_OBSERVATION || kind == RoomKind.R2_POWER
+                || kind == RoomKind.R3_SILENT_WARD;
     }
 
     // ------------------------------------------------------------ 清场边界
@@ -170,6 +174,32 @@ public final class RoomPlan {
     public static final Anchor R2_TERMINAL_WEST = new Anchor(-9, 65, 2, 1);
     public static final Anchor R2_TERMINAL_EAST = new Anchor(9, 65, 2, 3);
 
+    // ------------------------------------------------------------ R3 静默病房冻结锚点
+
+    /** 三处永久可达、永不占 M12 名额的模拟记录终端。 */
+    public static final Anchor R3_RECORD_ONE = new Anchor(-11, 65, -10, 2);
+    public static final Anchor R3_RECORD_TWO = new Anchor(0, 65, 0, 2);
+    public static final Anchor R3_RECORD_THREE = new Anchor(11, 65, -3, 3);
+    public static final List<Anchor> R3_RECORDS = List.of(
+            R3_RECORD_ONE, R3_RECORD_TWO, R3_RECORD_THREE);
+
+    /** 东翼唯一 M12 终端：id 3，真伪由 seed 决定；调试房默认拟态。 */
+    public static final Anchor R3_M12_TERMINAL = new Anchor(10, 65, 2, 3);
+
+    /** 两名非敌对被动人形出生点；独立于敌对 spawns()，绝不参与波次存活计数。 */
+    public static final Point R3_PASSIVE_A = new Point(-10.5D, 65.0D, 3.5D);
+    public static final Point R3_PASSIVE_B = new Point(8.5D, 65.0D, -10.5D);
+
+    public static final Point R3_WARDEN = new Point(0.5D, 65.0D, 7.5D);
+    public static final Point R3_DISGUISED = new Point(-10.5D, 65.0D, -2.5D);
+    public static final Point R3_STRIKER = new Point(-3.5D, 65.0D, -7.5D);
+    public static final Point R3_EMPTY_STRING = new Point(11.5D, 65.0D, -9.5D);
+
+    /** @return R3 的 2 个被动人形出生点（独立列表，绝不混入 {@link #spawns}）。 */
+    public static List<Point> r3PassiveSpawns() {
+        return List.of(R3_PASSIVE_A, R3_PASSIVE_B);
+    }
+
     // ------------------------------------------------------------ Spec
 
     /**
@@ -210,6 +240,23 @@ public final class RoomPlan {
         return (mix(seed ^ 0x51ED270B2E4C8F17L) & 1L) != 0L;
     }
 
+    /** R3 东翼 M12 终端是否拟态：seed 决定，跨平台稳定。 */
+    public static boolean r3TerminalIsMimic(long seed) {
+        return (mix(seed ^ 0x6A09E667F3BCC909L) & 1L) != 0L;
+    }
+
+    /**
+     * 调试房 {@code /ew debug room r3} 不带 seed 时使用的第一个拟态 seed。
+     * 世界正式流程从不调用它，正式 seed 仍完全由本局试炼决定。
+     */
+    public static long r3DebugSeed() {
+        long candidate = 0L;
+        while (!r3TerminalIsMimic(candidate)) {
+            candidate++;
+        }
+        return candidate;
+    }
+
     /**
      * 房间内的 M12 终端锚点。R1 固定 1 台（真 / 拟态由 seed 决定）；
      * R2 固定 2 台且一定 1 真 1 拟态（哪边拟态由 seed 决定）。
@@ -227,6 +274,9 @@ public final class RoomPlan {
                         new TerminalAnchor(R2_TERMINAL_EAST.x(), R2_TERMINAL_EAST.y(), R2_TERMINAL_EAST.z(),
                                 R2_TERMINAL_EAST.facingOrdinal(), !westMimic));
             }
+            case R3_SILENT_WARD -> List.of(new TerminalAnchor(
+                    R3_M12_TERMINAL.x(), R3_M12_TERMINAL.y(), R3_M12_TERMINAL.z(),
+                    R3_M12_TERMINAL.facingOrdinal(), r3TerminalIsMimic(seed)));
             case LEGACY -> List.of();
         };
     }
@@ -251,6 +301,11 @@ public final class RoomPlan {
                     new Spawn(EnemyKind.M4_OVERDRAFT, R2_OVERDRAFT),
                     new Spawn(EnemyKind.M4_CASTER, R2_CASTER),
                     new Spawn(EnemyKind.M5_SUPPORT, R2_SUPPORT));
+            case R3_SILENT_WARD -> List.of(
+                    new Spawn(EnemyKind.M13_WARDEN, R3_WARDEN),
+                    new Spawn(EnemyKind.M1_DISGUISED, R3_DISGUISED),
+                    new Spawn(EnemyKind.M3_STRIKER, R3_STRIKER),
+                    new Spawn(EnemyKind.M7_EMPTY_STRING, R3_EMPTY_STRING));
             case LEGACY -> List.of();
         };
     }
@@ -262,7 +317,7 @@ public final class RoomPlan {
     public static List<Point> legacySpawnPoints(TrialRun.Room site) {
         return switch (site) {
             case ENTRY -> List.of(new Point(-2.5D, 65.0D, -5.5D), new Point(3.5D, 65.0D, -5.5D));
-            case INFIRMARY -> List.of(new Point(-2.5D, 65.0D, -5.5D), new Point(3.5D, 65.0D, -5.5D));
+            case INFIRMARY -> List.of(); // S27 起由 R3_SILENT_WARD 冻结刷怪点接管
             case NEST -> List.of(new Point(-4.5D, 65.0D, -5.5D), new Point(-1.5D, 65.0D, -5.5D),
                     new Point(2.5D, 65.0D, -5.5D), new Point(5.5D, 65.0D, -5.5D));
             case CORE -> List.of(new Point(0.5D, 65.0D, -5.5D));

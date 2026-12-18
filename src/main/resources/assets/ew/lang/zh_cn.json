@@ -288,5 +288,9 @@
   "entity.ew.trial_humanoid.m4_caster": "阶位施法体",
   "entity.ew.trial_humanoid.m4_overdraft": "透支施法体",
   "entity.ew.trial_humanoid.m5_support": "圣典辅策体",
-  "entity.ew.trial_humanoid.m7_archer": "Relc 观测长弓手"
+  "entity.ew.trial_humanoid.m7_archer": "Relc 观测长弓手",
+  "entity.ew.trial_humanoid.m7_empty_string": "投机者壳 · 空弦",
+  "entity.ew.trial_humanoid.m13_warden": "长剑监察体",
+  "entity.ew.trial_humanoid.m3_striker": "Relc 速袭试验体",
+  "entity.ew.trial_humanoid.passive_patient": "静默病患"
 }

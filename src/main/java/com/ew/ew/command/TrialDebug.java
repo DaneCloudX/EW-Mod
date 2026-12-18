@@ -11,6 +11,7 @@ import com.ew.ew.trial.room.RoomBuilder;
 import com.ew.ew.trial.room.RoomPlan;
 import com.ew.ew.trial.room.RoomRuntime;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.arguments.LongArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -40,6 +41,9 @@ import java.util.UUID;
  * /ew debug enemy pair2  零理智异化体 + 伪装清醒体（头身错位 / 扑杀）
  * /ew debug enemy pair3  透支施法体 + 重刃（逆转缺口法阵 → 烧干原地异化互殴）
  * /ew debug enemy pair4  圣典辅策体 + 透支施法体 + 重刃（金白减伤 + 青蓝回蓝延缓异化）
+ * /ew debug enemy pair5  M13 长剑监察体 + M3 速袭试验体（格挡 / 侧滑二连）
+ * /ew debug enemy pair6  M7 长弓手 + 空弦（假锁 / 真锁）
+ * /ew debug enemy ward    被动病患 + 伪装清醒体（误伤惩罚对照组）
  * /ew debug enemy clear  清理 64 格内带 ew_debug_enemy 的试手怪
  * </pre>
  */
@@ -68,6 +72,15 @@ public final class TrialDebug {
                 .then(Commands.literal("pair3").executes(ctx ->
                         pair(ctx, EnemyKind.M4_OVERDRAFT, EnemyKind.M2_HEAVY, "透支施法体 + 普通重刃")))
                 .then(Commands.literal("pair4").executes(TrialDebug::trioSupport))
+                .then(Commands.literal("pair5").executes(ctx ->
+                        pair(ctx, EnemyKind.M13_WARDEN, EnemyKind.M3_STRIKER,
+                                "长剑监察体 + 速袭试验体")))
+                .then(Commands.literal("pair6").executes(ctx ->
+                        pair(ctx, EnemyKind.M7_ARCHER, EnemyKind.M7_EMPTY_STRING,
+                                "观测长弓手 + 空弦", 13.0D)))
+                .then(Commands.literal("ward").executes(ctx ->
+                        pair(ctx, EnemyKind.PASSIVE_PATIENT, EnemyKind.M1_DISGUISED,
+                                "静默病患 + 伪装清醒体", 8.0D)))
                 .then(Commands.literal("clear").executes(TrialDebug::clear))
                 .then(Commands.argument("kind", StringArgumentType.word())
                         .suggests((ctx, builder) -> {
@@ -80,9 +93,9 @@ public final class TrialDebug {
     }
 
     /**
-     * {@code /ew debug room <r1|r2|clear>}。
+     * {@code /ew debug room <r1|r2|r3|clear>} 与 {@code /ew debug room r3 <seed>}。
      * <ul>
-     *   <li>r1 / r2：在 {@code ew:trial} 维度中心直接建房、刷怪、开独立 {@link RoomRuntime}，
+     *   <li>r1 / r2 / r3：在 {@code ew:trial} 维度中心直接建房、刷怪、开独立 {@link RoomRuntime}，
      *       并把执行命令的玩家送到 (0.5, 65.0, 12.5) 朝北——不需要先 /trial start；</li>
      *   <li>clear：停掉调试运行时，清掉调试状态和所有带 {@code ew_trial} 标签的残余怪。</li>
      * </ul>
@@ -91,11 +104,24 @@ public final class TrialDebug {
         return Commands.literal("room")
                 .then(Commands.literal("r1").executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R1_OBSERVATION)))
                 .then(Commands.literal("r2").executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R2_POWER)))
+                .then(Commands.literal("r3")
+                        .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R3_SILENT_WARD))
+                        .then(Commands.argument("seed", LongArgumentType.longArg())
+                                .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R3_SILENT_WARD,
+                                        LongArgumentType.getLong(ctx, "seed")))))
                 .then(Commands.literal("clear").executes(TrialDebug::clearRoom));
     }
 
     private static int startRoom(CommandContext<CommandSourceStack> ctx, RoomPlan.RoomKind kind)
             throws CommandSyntaxException {
+        long seed = kind == RoomPlan.RoomKind.R3_SILENT_WARD
+                ? RoomPlan.r3DebugSeed()
+                : ctx.getSource().getPlayerOrException().getRandom().nextLong();
+        return startRoom(ctx, kind, seed);
+    }
+
+    private static int startRoom(CommandContext<CommandSourceStack> ctx, RoomPlan.RoomKind kind,
+                                 long seed) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         if (Trials.trialInProgress()) {
             ctx.getSource().sendFailure(Component.literal("正式试炼进行中；先 /trial leave 再开调试房间"));
@@ -110,8 +136,13 @@ public final class TrialDebug {
         resetDebugRoom();
         clearTrialMobs(level);
 
-        TrialRun.Room site = kind == RoomPlan.RoomKind.R1_OBSERVATION ? TrialRun.Room.RELAY : TrialRun.Room.VAULT;
-        RoomPlan.Spec spec = new RoomPlan.Spec(site, player.getRandom().nextLong());
+        TrialRun.Room site = switch (kind) {
+            case R1_OBSERVATION -> TrialRun.Room.RELAY;
+            case R2_POWER -> TrialRun.Room.VAULT;
+            case R3_SILENT_WARD -> TrialRun.Room.INFIRMARY;
+            default -> throw new IllegalArgumentException("No debug trial site for room kind " + kind);
+        };
+        RoomPlan.Spec spec = new RoomPlan.Spec(site, seed);
         RoomRuntime room = RoomRuntime.create(level, spec, player);
         room.setAllowPostClearInteract(true);
         // Keep the arena chunks loaded while the player changes dimension.
@@ -129,7 +160,8 @@ public final class TrialDebug {
         debugOwnerId = player.getUUID();
         // 传送进入 ew:trial 维度后再发快照，避免客户端切维清理把第一帧快照冲掉。
         room.sendSnapshot(player);
-        ctx.getSource().sendSuccess(() -> Component.literal("调试房间 " + kind + " 已就绪 · 站到装置前右键 / 发动作包 · /ew debug room clear 清理"), false);
+        ctx.getSource().sendSuccess(() -> Component.literal("调试房间 " + kind + " 已就绪 · seed=" + seed
+                + " · 站到装置前右键 / 发动作包 · /ew debug room clear 清理"), false);
         return 1;
     }
 
@@ -197,6 +229,16 @@ public final class TrialDebug {
         }
     }
 
+    /** S27：正式伤害事件在调试房间里的误伤被动人形转发。 */
+    public static boolean debugOnPassiveHarmed(ServerPlayer attacker, TrialHumanoid patient) {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped() || attacker == null || patient == null
+                || attacker.level() != room.level() || !room.ownsPassive(patient)) {
+            return false;
+        }
+        return room.onPassiveHarmed(attacker, patient);
+    }
+
     public static boolean isDebugRoomActive() {
         return debugRoom != null && !debugRoom.stopped();
     }
@@ -246,8 +288,9 @@ public final class TrialDebug {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         double forward = switch (kind) {
             case M1_DISGUISED -> 10.0D;
-            case M7_ARCHER -> 12.0D;
+            case M7_ARCHER, M7_EMPTY_STRING -> 12.0D;
             case M5_SUPPORT -> 6.0D;
+            case M3_STRIKER -> 6.0D;
             default -> 4.0D;
         };
         TrialHumanoid mob = spawn(player, kind, 0.0D, forward);
@@ -349,13 +392,16 @@ public final class TrialDebug {
         float facing = (float) (Math.toDegrees(Math.atan2(player.getZ() - z, player.getX() - x)) - 90.0D);
         mob.snapTo(x, y, z, facing, 0.0F);
         mob.addTag(TAG);
-        mob.setCustomName(Component.translatable("entity.ew.trial_humanoid." + kind.id()));
+        mob.setCustomName(TrialHumanoid.initialDisplayName(kind));
         mob.setCustomNameVisible(true);
         mob.setPersistenceRequired();
         if (!level.addFreshEntity(mob)) {
             return null;
         }
-        mob.setTarget(player);
+        // 被动人形永远不主动仇恨玩家（S27 的有限误伤惩罚只由房间结算）。
+        if (kind != EnemyKind.PASSIVE_PATIENT) {
+            mob.setTarget(player);
+        }
         return mob;
     }
 }

@@ -12,6 +12,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.EnumSet;
@@ -38,7 +39,24 @@ public final class EnemyGoals {
         mob.goalSelector.addGoal(1, new CombatGoal(mob));
     }
 
+    /** 供实体受伤格挡判定复用的正面扇形检查（以当前躯干 yBodyRot 为准）。 */
+    public static boolean inFront(TrialHumanoid mob, LivingEntity target, double halfAngleDeg) {
+        return CombatGoal.inFront(mob, target, halfAngleDeg);
+    }
+
+    /** 坐标版正面扇形检查（伤害来源可能不是 LivingEntity 引用）。 */
+    public static boolean inFront(TrialHumanoid mob, double x, double z, double halfAngleDeg) {
+        return CombatGoal.inFront(mob, x, z, halfAngleDeg);
+    }
+
     static final class CombatGoal extends Goal {
+
+        private static final int WARDEN_SLASH_RECOVERY_TICKS = 18;
+        private static final int WARDEN_GUARD_TICKS = 18;
+        private static final int WARDEN_GUARD_RECOVERY_TICKS = 16;
+        private static final double WARDEN_SLASH_HALF_ANGLE_DEG = 65.0D;
+        private static final double STRIKER_SIDESTEP_TRIGGER = 5.5D;
+        private static final double PATIENT_HOME_RADIUS = 2.0D;
 
         private final TrialHumanoid mob;
         /** 寻路重算冷却（不是动作前摇；前摇在 EnemyBrain.poseTicks 里）。 */
@@ -52,6 +70,18 @@ public final class EnemyGoals {
         private int burstStrikes;
         /** 纯施法体近身拉扯防卡死计时：连续后撤超过 22 tick（卡墙）才被迫原地还手。 */
         private int kiteTicks;
+        /** M13 斩击后摇 / 格挡收招的剩余 tick。 */
+        private int wardenRecover;
+        /** M13 下一次近身动作：false = 剑斩，true = 举剑格挡（严格交替）。 */
+        private boolean wardenGuardNext;
+        /** M3 每次侧滑切入的方向交替。 */
+        private int strikerSideSign = 1;
+        /** M3 被动人形出生点；只在出生点 2 格内缓慢踱步。 */
+        private double patientHomeX;
+        private double patientHomeY;
+        private double patientHomeZ;
+        private int patientWanderCooldown;
+        private int patientWanderTicks;
 
         CombatGoal(TrialHumanoid mob) {
             this.mob = mob;
@@ -60,6 +90,9 @@ public final class EnemyGoals {
 
         @Override
         public boolean canUse() {
+            if (this.mob.getKind() == EnemyKind.PASSIVE_PATIENT) {
+                return this.mob.isAlive();
+            }
             LivingEntity target = this.mob.getTarget();
             return this.mob.isAlive() && target != null && target.isAlive();
         }
@@ -81,9 +114,18 @@ public final class EnemyGoals {
             this.disguisedSlashWindup = 0;
             this.burstStrikes = 0;
             this.kiteTicks = 0;
+            this.wardenRecover = 0;
+            this.wardenGuardNext = false;
+            this.strikerSideSign = 1;
+            this.patientHomeX = this.mob.getX();
+            this.patientHomeY = this.mob.getY();
+            this.patientHomeZ = this.mob.getZ();
+            this.patientWanderCooldown = 40 + this.mob.getRandom().nextInt(60);
+            this.patientWanderTicks = 0;
             this.mob.setTelegraphing(false);
             this.mob.setSlashWindup(false);
             this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
             this.mob.getNavigation().stop();
         }
 
@@ -92,19 +134,26 @@ public final class EnemyGoals {
             this.feralWindup = 0;
             this.disguisedSlashWindup = 0;
             this.kiteTicks = 0;
+            this.wardenRecover = 0;
+            this.patientWanderTicks = 0;
             this.mob.setTelegraphing(false);
             this.mob.setSlashWindup(false);
             this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
             this.mob.getNavigation().stop();
         }
 
         @Override
         public void tick() {
+            EnemyKind kind = this.mob.getKind();
+            if (kind == EnemyKind.PASSIVE_PATIENT) {
+                tickPatient();
+                return;
+            }
             LivingEntity target = this.mob.getTarget();
             if (target == null || !target.isAlive()) {
                 return;
             }
-            EnemyKind kind = this.mob.getKind();
             if (kind == EnemyKind.M4_CASTER) {
                 // 正常施法体有自然回蓝；透支体没有。
                 this.mob.vitals().addMana(EnemyProfile.of(kind).manaRegenPerTick());
@@ -117,9 +166,12 @@ public final class EnemyGoals {
                 case M4_CASTER -> tickCaster(target, false);
                 case M4_OVERDRAFT -> tickCaster(target, true);
                 case M5_SUPPORT -> tickSupport(target);
-                case M7_ARCHER -> tickArcher(target);
+                case M7_ARCHER, M7_EMPTY_STRING -> tickArcher(target);
+                case M13_WARDEN -> tickWarden(target);
+                case M3_STRIKER -> tickStriker(target);
+                case PASSIVE_PATIENT -> tickPatient();
                 default -> {
-                    // 无动作的种类会落到这里（目前八种都已覆盖）。
+                    // 无动作的种类会落到这里（目前十二种都已覆盖）。
                 }
             }
         }
@@ -166,9 +218,14 @@ public final class EnemyGoals {
         }
 
         /** 目标是否在自身朝向的正前方扇形里（±halfAngle 度）。 */
-        private static boolean inFront(TrialHumanoid mob, LivingEntity target, double halfAngle) {
-            double dx = target.getX() - mob.getX();
-            double dz = target.getZ() - mob.getZ();
+        public static boolean inFront(TrialHumanoid mob, LivingEntity target, double halfAngle) {
+            return inFront(mob, target.getX(), target.getZ(), halfAngle);
+        }
+
+        /** 坐标版正面判定：与 {@link EnemyBrain#inSector} / 地面预警使用同一躯干朝向。 */
+        public static boolean inFront(TrialHumanoid mob, double x, double z, double halfAngle) {
+            double dx = x - mob.getX();
+            double dz = z - mob.getZ();
             double len = Math.hypot(dx, dz);
             if (len < 1.0E-4D) {
                 return true;
@@ -304,7 +361,8 @@ public final class EnemyGoals {
             double d = dist(target);
             if (!brain.isEnraged() && brain.shouldBurst(d, p.triggerRange())) {
                 if (brain.startBurst()) {
-                    // 解除伪装时给 10 tick (0.5 秒) 惊醒前摇，由地面收缩警示圆环提示。
+                    // 解除伪装瞬间拔出隐藏铁剑并显露真名，给 10 tick (0.5 秒) 惊醒前摇。
+                    this.mob.revealDisguise();
                     brain.setAttackCooldown(p.windupTicks());
                     this.burstStrikes = 0;
                     this.disguisedSlashWindup = 0;
@@ -365,29 +423,29 @@ public final class EnemyGoals {
                 return;
             }
 
-            // 冷静缓步：躯干沿一条左右摆动的斜线「正常前走」，头始终锁向目标。
+            // 冷静缓步伪装：步速压近静默病患（~0.14），小幅自然踱步贴近；唯一 10% 破绽是视线始终缓慢咬住玩家且持续靠拢。
             brain.setPose(CombatPose.DISGUISED_STALK);
-            this.mob.getLookControl().setLookAt(target, 70.0F, 45.0F);
+            this.mob.getLookControl().setLookAt(target, 22.0F, 24.0F);
             if (this.repathIn > 0) {
                 this.repathIn--;
                 return;
             }
-            this.repathIn = 5;
+            this.repathIn = 8;
             double dx = target.getX() - this.mob.getX();
             double dz = target.getZ() - this.mob.getZ();
             double len = Math.hypot(dx, dz);
             if (len < 1.0E-3D) {
                 return;
             }
-            double sway = Math.toRadians(52.0D * Math.sin(this.mob.tickCount * 0.05D));
+            double sway = Math.toRadians(24.0D * Math.sin(this.mob.tickCount * 0.045D));
             double rx = dx * Math.cos(sway) - dz * Math.sin(sway);
             double rz = dx * Math.sin(sway) + dz * Math.cos(sway);
-            double step = Math.min(len, 3.2D);
+            double step = Math.min(len, 2.4D);
             this.mob.getNavigation().moveTo(
                     this.mob.getX() + rx / len * step,
                     this.mob.getY(),
                     this.mob.getZ() + rz / len * step,
-                    1.0D);
+                    0.62D);
         }
 
         // -------------------------------------------------------- 3. HEAVY
@@ -668,6 +726,280 @@ public final class EnemyGoals {
             } else {
                 this.mob.getNavigation().stop();
             }
+        }
+
+        // -------------------------------------------------------- 6.5 S27 M13 长剑监察体
+
+        /**
+         * 标准稳健走位：3.0 格内严格交替「10t 剑斩前摇 → ±65° 扇形斩 → 18t 后摇」与
+         * 「18t 举剑格挡 → 16t 清晰收招」。格挡只在 WARDEN_GUARD 姿态生效，正面减伤由
+         * {@link TrialHumanoid#hurtServer} 结算，从背后打或收招期不减伤。
+         */
+        private void tickWarden(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            double d = dist(target);
+            this.mob.setHyperArmor(false);
+            this.mob.setSlashWindup(false);
+
+            if (brain.pose() == CombatPose.WARDEN_SLASH) {
+                this.mob.getNavigation().stop();
+                this.mob.setGuarding(false);
+                this.mob.setTelegraphing(true);
+                if (brain.poseTicks() <= p.windupTicks() - 3) {
+                    rotateBodyTowards(this.mob, target, 6.0F);
+                } else {
+                    this.mob.getLookControl().setLookAt(target, 18.0F, 20.0F);
+                }
+                if (brain.windupFinished(p.windupTicks())) {
+                    this.mob.setTelegraphing(false);
+                    brain.setPose(CombatPose.IDLE);
+                    this.wardenRecover = WARDEN_SLASH_RECOVERY_TICKS;
+                    this.wardenGuardNext = true;
+                    this.mob.swing(InteractionHand.MAIN_HAND);
+                    double dx = target.getX() - this.mob.getX();
+                    double dz = target.getZ() - this.mob.getZ();
+                    if (EnemyBrain.inSector(dx, dz, Math.toRadians(this.mob.yBodyRot),
+                            p.reach(), Math.toRadians(WARDEN_SLASH_HALF_ANGLE_DEG))) {
+                        hit(target, p.attackDamage(), 0.35D);
+                    }
+                    this.mob.enemySound(SoundEvents.PLAYER_ATTACK_SWEEP, 0.80F, 0.92F);
+                }
+                return;
+            }
+
+            if (brain.pose() == CombatPose.WARDEN_GUARD) {
+                this.mob.getNavigation().stop();
+                this.mob.setTelegraphing(false);
+                this.mob.setGuarding(true);
+                if (brain.poseTicks() >= WARDEN_GUARD_TICKS) {
+                    this.mob.setGuarding(false);
+                    brain.setPose(CombatPose.IDLE);
+                    this.wardenRecover = WARDEN_GUARD_RECOVERY_TICKS;
+                    this.wardenGuardNext = false;
+                    return;
+                }
+                // 格挡期间只允许极小幅度调整，玩家可以从侧面绕到背后或等收招。
+                rotateBodyTowards(this.mob, target, 3.0F);
+                this.mob.getLookControl().setLookAt(target, 25.0F, 25.0F);
+                return;
+            }
+
+            this.mob.setGuarding(false);
+            this.mob.setTelegraphing(false);
+            if (this.wardenRecover > 0) {
+                this.mob.getNavigation().stop();
+                this.wardenRecover--;
+                this.mob.getLookControl().setLookAt(target, 24.0F, 25.0F);
+                return;
+            }
+            if (brain.pose() != CombatPose.IDLE) {
+                brain.setPose(CombatPose.IDLE);
+            }
+            rotateBodyTowards(this.mob, target, 10.0F);
+            this.mob.getLookControl().setLookAt(target, 30.0F, 30.0F);
+            if (d > p.triggerRange() * 0.80D) {
+                chase(target, 1.05D, 4);
+            } else {
+                this.mob.getNavigation().stop();
+            }
+            if (this.wardenGuardNext) {
+                // 举盾可以在稍远的中近距（≤3.2 格）提前展开挡玩家突进。
+                if (d <= 3.2D) {
+                    brain.forcePose(CombatPose.WARDEN_GUARD);
+                    this.mob.setGuarding(true);
+                    this.mob.getNavigation().stop();
+                    this.mob.enemySound(SoundEvents.BEACON_ACTIVATE, 0.42F, 1.72F);
+                }
+            } else if (d <= p.triggerRange() && angleOff(this.mob, target) <= 55.0D) {
+                // 剑斩严格在 triggerRange (2.55) < reach (2.9) 且已面向目标时触发，确保目标落在真实判定扇形内。
+                brain.forcePose(CombatPose.WARDEN_SLASH);
+                this.mob.setTelegraphing(true);
+                this.mob.getNavigation().stop();
+                this.mob.enemySound(SoundEvents.ANVIL_PLACE, 0.38F, 1.55F);
+            }
+        }
+
+        // -------------------------------------------------------- 6.6 S27 M3 Relc 速袭试验体
+
+        /**
+         * 高速贴近到 5.5 格先侧向滑步（12t，tick 2 / 7 机械双响），再接二连短斩
+         * （2.3 格短手长，两次均 4.5 伤害），随后 18t 喘息。全程无霸体，
+         * {@link TrialHumanoid#hurtServer} 会在挨打 / 吃击退时把姿态打回 IDLE。
+         */
+        private void tickStriker(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
+            this.mob.setTelegraphing(false);
+            if (brain.pose() == CombatPose.STRIKER_SIDESTEP) {
+                tickStrikerSidestep(target);
+                return;
+            }
+            if (brain.pose() == CombatPose.STRIKER_FLURRY) {
+                tickStrikerFlurry(target);
+                return;
+            }
+            this.mob.setSlashWindup(false);
+            if (brain.pose() != CombatPose.IDLE) {
+                brain.setPose(CombatPose.IDLE);
+            }
+            this.mob.getLookControl().setLookAt(target, 35.0F, 35.0F);
+            if (brain.attackCooldown() > 0) {
+                // 二连后的 18t 喘息：原地停步，留出清晰反打窗口。
+                this.mob.getNavigation().stop();
+                return;
+            }
+            double d = dist(target);
+            rotateBodyTowards(this.mob, target, 28.0F);
+            if (d <= STRIKER_SIDESTEP_TRIGGER) {
+                brain.forcePose(CombatPose.STRIKER_SIDESTEP);
+                this.strikerSideSign = -this.strikerSideSign;
+                this.mob.getNavigation().stop();
+                return;
+            }
+            if (d > p.reach() * 0.80D) {
+                chase(target, 1.8D, 2);
+            } else {
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        private void tickStrikerSidestep(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.getNavigation().stop();
+            this.mob.setHyperArmor(false);
+            int age = brain.poseTicks();
+            if (age == 2) {
+                this.mob.enemySound(SoundEvents.NOTE_BLOCK_HAT.value(), 0.72F, 1.82F);
+            } else if (age == 6) {
+                this.mob.enemySound(SoundEvents.IRON_DOOR_OPEN, 0.65F, 1.65F);
+            }
+
+            double dx = target.getX() - this.mob.getX();
+            double dz = target.getZ() - this.mob.getZ();
+            double len = Math.hypot(dx, dz);
+            if (len < 1.0E-4D) {
+                double yaw = Math.toRadians(this.mob.yBodyRot);
+                dx = -Math.sin(yaw);
+                dz = Math.cos(yaw);
+                len = 1.0D;
+            }
+            double fx = dx / len;
+            double fz = dz / len;
+            faceInstantly(this.mob, target);
+
+            // 前 7 tick 侧向绕切迫使玩家转视角；后 5 tick 果断内切突进收口，确保精准落到玩家身前 1.6~2.2 格！
+            double forward;
+            double side;
+            if (age <= 6) {
+                forward = len > 3.2D ? 0.34D : (len > 1.8D ? 0.20D : 0.04D);
+                side = 0.28D * this.strikerSideSign;
+            } else {
+                forward = len > 1.65D ? Math.min(0.44D, (len - 1.35D) * 0.30D) : 0.05D;
+                side = 0.06D * this.strikerSideSign;
+            }
+            this.mob.setDeltaMovement(fx * forward - fz * side,
+                    this.mob.getDeltaMovement().y, fz * forward + fx * side);
+            this.mob.hurtMarked = true;
+
+            // 若已经贴到极近身且响完机械双响（age >= 9），不等满 12 tick 立刻衔接双刃连斩！
+            if (age >= p.windupTicks() || (age >= 9 && len <= 2.15D)) {
+                brain.setPose(CombatPose.STRIKER_FLURRY);
+                faceInstantly(this.mob, target);
+                this.mob.setSlashWindup(true);
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        private void tickStrikerFlurry(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.getNavigation().stop();
+            this.mob.setHyperArmor(false);
+            this.mob.setSlashWindup(true);
+            int age = brain.poseTicks();
+            rotateBodyTowards(this.mob, target, 32.0F);
+            if (age == 3 || age == 7) {
+                // 每刀附带轻巧前踏追击（防玩家轻微后退就砍空气，但吃击退照样立刻打断！）
+                double dx = target.getX() - this.mob.getX();
+                double dz = target.getZ() - this.mob.getZ();
+                double len = Math.hypot(dx, dz);
+                if (len > 1.55D && len < 4.2D) {
+                    this.mob.setDeltaMovement(dx / len * 0.28D, this.mob.getDeltaMovement().y, dz / len * 0.28D);
+                    this.mob.hurtMarked = true;
+                }
+                this.mob.swing(age == 3 ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND);
+                if (EnemyBrain.inSector(dx, dz, Math.toRadians(this.mob.yBodyRot),
+                        p.reach(), Math.toRadians(65.0D))) {
+                    hit(target, p.attackDamage(), 0.16D);
+                }
+                this.mob.enemySound(SoundEvents.PLAYER_ATTACK_SWEEP, 0.65F, age == 3 ? 1.52F : 1.72F);
+            }
+            if (age >= 8) {
+                this.mob.setSlashWindup(false);
+                brain.setAttackCooldown(p.cooldownTicks());
+                brain.setPose(CombatPose.IDLE);
+            }
+        }
+
+        // -------------------------------------------------------- 6.7 S27 静默病患 / 被动人形
+
+        /**
+         * 永远不出手：只用 PATIENT_IDLE 在出生点 2 格内偶发缓慢踱步，或停下来看最近玩家。
+         * 它没有目标，因此 {@link #canUse()} 对它单独放行；但不会调用 {@link #hit}。
+         */
+        private void tickPatient() {
+            EnemyBrain brain = this.mob.brain();
+            this.mob.setTarget(null);
+            this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
+            this.mob.setTelegraphing(false);
+            this.mob.setSlashWindup(false);
+            brain.setPose(CombatPose.PATIENT_IDLE);
+
+            Player nearest = null;
+            double best = Double.MAX_VALUE;
+            for (Player candidate : this.mob.level().getEntitiesOfClass(Player.class,
+                    this.mob.getBoundingBox().inflate(16.0D),
+                    player -> player.isAlive() && !player.isSpectator())) {
+                double distance = this.mob.distanceToSqr(candidate);
+                if (distance < best) {
+                    best = distance;
+                    nearest = candidate;
+                }
+            }
+            if (nearest != null) {
+                this.mob.getLookControl().setLookAt(nearest, 10.0F, 12.0F);
+            }
+
+            if (this.patientWanderTicks > 0) {
+                this.patientWanderTicks--;
+                if (this.patientWanderTicks == 0) {
+                    this.mob.getNavigation().stop();
+                }
+                return;
+            }
+            if (this.patientWanderCooldown > 0) {
+                this.patientWanderCooldown--;
+                return;
+            }
+
+            // 偶尔原地静止看玩家；其余时间在出生点 1.6 格内选一个缓慢目的地。
+            if (this.mob.getRandom().nextInt(3) == 0) {
+                this.patientWanderCooldown = 50 + this.mob.getRandom().nextInt(50);
+                return;
+            }
+            double angle = this.mob.getRandom().nextDouble() * Math.PI * 2.0D;
+            double radius = PATIENT_HOME_RADIUS
+                    * (0.35D + this.mob.getRandom().nextDouble() * 0.45D);
+            double tx = this.patientHomeX + Math.cos(angle) * radius;
+            double tz = this.patientHomeZ + Math.sin(angle) * radius;
+            this.mob.getNavigation().moveTo(tx, this.patientHomeY, tz, 0.35D);
+            this.patientWanderTicks = 30 + this.mob.getRandom().nextInt(25);
+            this.patientWanderCooldown = 75 + this.mob.getRandom().nextInt(60);
         }
 
         // -------------------------------------------------------- 7. M7 Relc 观测长弓手

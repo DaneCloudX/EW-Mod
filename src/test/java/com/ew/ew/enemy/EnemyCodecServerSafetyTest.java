@@ -183,12 +183,12 @@ class EnemyCodecServerSafetyTest {
         assertEquals(0, archer.tierCap(), "M7 has no spell tier");
         assertEquals(0.0D, archer.castManaCost(), 1.0E-9D);
 
-        // all eight kinds in the S26.2 milestone are implemented, with legal profiles
+        // S27：十二种全部 implemented，配置与 0 MP 约束必须合法
         EnemyKind[] kinds = EnemyKind.values();
-        assertEquals(8, kinds.length, "S26.2 has exactly eight trial enemy kinds");
-        assertEquals(8, EnemyProfile.playableIds().size());
+        assertEquals(12, kinds.length, "S27 has exactly twelve trial enemy kinds");
+        assertEquals(12, EnemyProfile.playableIds().size());
         for (EnemyKind kind : kinds) {
-            assertTrue(kind.implemented(), kind + " must be implemented in S26.2");
+            assertTrue(kind.implemented(), kind + " must be implemented in S27");
             EnemyProfile.Entry entry = EnemyProfile.of(kind);
             assertNotNull(entry, "profile for " + kind);
             assertEquals(kind, entry.kind());

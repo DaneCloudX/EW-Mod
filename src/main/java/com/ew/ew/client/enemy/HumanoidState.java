@@ -43,6 +43,8 @@ public class HumanoidState extends HumanoidRenderState {
     public boolean enraged;
     public boolean mutated;
     public boolean casting;
+    public boolean guarding;
+    public float slideSide;
 
     public boolean isCasting() {
         return this.casting || this.pose.isCast();

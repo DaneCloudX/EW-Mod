@@ -118,7 +118,68 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
                 setupSupport(state, legSwing, t);
                 return;
             }
-            case ARCHER_AIM -> {
+            case WARDEN_GUARD -> {
+                // 平滑展开（0..5t）→ 沉稳举剑横格（5..15t）→ 平滑收盾（15..18t）
+                float deploy = smooth(Mth.clamp(state.poseAge / 5.0F, 0.0F, 1.0F));
+                float fold = 1.0F - smooth(Mth.clamp((state.poseAge - 15.0F) / 3.0F, 0.0F, 1.0F));
+                float g = deploy * fold;
+                poseTorso(0.05F * g, -0.22F * g);
+                rightArm.xRot = Mth.lerp(g, -0.22F, -1.28F);
+                rightArm.yRot = Mth.lerp(g, 0.0F, -0.44F);
+                rightArm.zRot = Mth.lerp(g, 0.0F, -0.24F);
+                leftArm.xRot = Mth.lerp(g, -0.10F, -0.78F);
+                leftArm.yRot = Mth.lerp(g, 0.0F, 0.48F);
+                leftArm.zRot = Mth.lerp(g, 0.0F, 0.16F);
+                rightLeg.zRot = 0.14F * g;
+                leftLeg.zRot = -0.14F * g;
+                rightLeg.xRot = -0.10F * g;
+                leftLeg.xRot = 0.10F * g;
+            }
+            case WARDEN_SLASH -> {
+                float phaseTick = state.poseAge / Math.max(1, state.windupTicks);
+                float lift = smooth(phaseTick / 0.72F);
+                float cut = smooth((phaseTick - 0.72F) / 0.28F);
+                poseTorso(-0.09F * lift + 0.34F * cut, 0.48F * lift - 0.91F * cut);
+                rightArm.xRot = -0.32F - 2.38F * lift + 1.96F * cut;
+                rightArm.yRot = 0.54F * lift - 1.22F * cut;
+                rightArm.zRot = 0.38F * lift - 0.65F * cut;
+                leftArm.xRot = -0.52F + 0.84F * cut;
+                leftArm.zRot = -0.24F;
+            }
+            case STRIKER_SIDESTEP -> {
+                poseTorso(0.38F, 0.35F * state.slideSide);
+                head.xRot -= 0.23F;
+                rightArm.xRot = 0.86F + 0.18F * state.slideSide;
+                leftArm.xRot = 0.86F - 0.18F * state.slideSide;
+                rightArm.zRot = 0.37F;
+                leftArm.zRot = -0.37F;
+                rightLeg.zRot = 0.31F;
+                leftLeg.zRot = -0.31F;
+                rightLeg.xRot = -0.31F * state.slideSide;
+                leftLeg.xRot = -rightLeg.xRot;
+            }
+            case STRIKER_FLURRY -> {
+                float first = smooth((state.poseAge - 1F) / 3F);
+                float second = smooth((state.poseAge - 5F) / 3F);
+                float retract = smooth((state.poseAge - 4F) / 2F);
+                poseTorso(0.27F, 0.4F - 0.83F * first + 0.86F * second);
+                rightArm.xRot = -1.75F + 0.61F * first + 1.55F * retract;
+                rightArm.yRot = 0.87F - 1.61F * first + 0.81F * retract;
+                leftArm.xRot = 0.52F - 2.27F * first + 0.61F * second;
+                leftArm.yRot = -0.87F + 1.61F * second;
+            }
+            case PATIENT_IDLE -> {
+                float breath = Mth.sin(t * 0.095F);
+                poseTorso(0.012F * breath, 0F);
+                head.yRot = head.yRot * 0.28F + 0.16F * Mth.sin(t * 0.041F)
+                        * smooth((Mth.cos(t * 0.033F) - 0.55F) / 0.45F);
+                head.xRot = head.xRot * 0.32F + 0.014F * breath;
+                rightArm.xRot = -0.32F * legSwing + 0.024F * breath;
+                leftArm.xRot = -rightArm.xRot;
+                rightArm.zRot = 0.055F;
+                leftArm.zRot = -0.055F;
+            }
+            case ARCHER_AIM, ARCHER_AIM_UPRIGHT -> {
                 setupArcher(state, legSwing);
                 return;
             }
@@ -210,13 +271,14 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
     // ---------------------------------------------------------------- 伪装清醒体
 
     private void setupStalk(HumanoidState state, float legSwing, float t) {
-        // 躯干保持正常前走，头是 state.yRot 单独拧出去的。
-        poseTorso(0.03F, 0.0F);
-        this.head.zRot = 0.06F * Mth.sin(t * 0.12F);
-        this.rightArm.xRot = -0.16F;
-        this.rightArm.zRot = -0.05F;
-        this.leftArm.xRot = 0.05F;
-        this.leftArm.zRot = 0.04F;
+        // 90% 复用静默病患的垂手缓步站姿；仅保留 10% 破绽：头部不茫然晃动，而是近乎死盯玩家并微歪。
+        float breath = Mth.sin(t * 0.095F);
+        poseTorso(0.014F * breath, 0.0F);
+        this.head.zRot = 0.055F * Mth.sin(t * 0.08F);
+        this.rightArm.xRot = -0.32F * legSwing + 0.024F * breath;
+        this.leftArm.xRot = -this.rightArm.xRot;
+        this.rightArm.zRot = 0.055F;
+        this.leftArm.zRot = -0.055F;
         this.rightLeg.xRot = legSwing;
         this.leftLeg.xRot = -legSwing;
     }
@@ -376,7 +438,11 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
 
     private void setupArcher(HumanoidState state, float legSwing) {
         // 锁定 / 拉弓：身体静止后倾，严格复用腰部铰链 poseTorso(-0.18F, 0.0F)。
-        poseTorso(-0.18F, 0.0F);
+        if (state.pose == CombatPose.ARCHER_AIM_UPRIGHT) {
+            poseTorso(0.0F, 0.22F);
+        } else {
+            poseTorso(-0.18F, 0.0F);
+        }
         this.head.xRot = state.xRot * DEG - 0.02F;
         this.head.yRot = state.yRot * DEG;
 

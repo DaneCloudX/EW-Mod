@@ -8,10 +8,12 @@ import com.ew.ew.system.EWSounds;
 
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -37,6 +39,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 
 /**
  * {@code ew:trial_humanoid} —— S26.2 八只试手小怪共用的服务端权威实体。
@@ -93,6 +96,12 @@ public class TrialHumanoid extends Monster {
             SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.FLOAT);
     private static final EntityDataAccessor<Float> DATA_LOCK_DIR_Z =
             SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.FLOAT);
+    /**
+     * S27：最近一次空弦干响的实体 tick。只在 feint=true 的 Shot 真正结算时写入，
+     * 首轮锁定中绝不提前更新（不泄底）。客户端可据此做一次极短空弦瞬闪。
+     */
+    private static final EntityDataAccessor<Integer> DATA_LOCK_FEINT_PULSE =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
 
     /** 伪装清醒体已暴走。 */
     public static final int FLAG_ENRAGED = 1;
@@ -104,6 +113,8 @@ public class TrialHumanoid extends Monster {
     public static final int FLAG_TELEGRAPH = 1 << 3;
     /** 伪装体单刀短斩前摇（区分于首次惊醒圆环）。 */
     public static final int FLAG_SLASH_WINDUP = 1 << 4;
+    /** S27：M13 长剑监察体正面举剑格挡中（正面 120° 内防御 80%，仅受 20% 伤害）。 */
+    public static final int FLAG_GUARDING = 1 << 5;
 
     private static final double AGGRO_RANGE = 24.0D;
     private static final String DEBUG_TAG = "ew_debug_enemy";
@@ -111,6 +122,10 @@ public class TrialHumanoid extends Monster {
     public static final double ARROW_DAMAGE = 10.0D;
     /** M7 箭矢初速（blocks/tick）；弹道更直更快，配合 baseDamage = 10 / 3.1，命中结算恰好 = 10。 */
     public static final double ARROW_SPEED = 3.1D;
+    /** M13 格挡的正面半角：直接传给与地面预警同源的 {@code inFront(..., 120°)}。 */
+    public static final double WARDEN_GUARD_HALF_ANGLE_DEG = 120.0D;
+    /** M13 正面格挡后的物理伤害倍率（防御 80% = 仅承受 20% 伤害）。 */
+    public static final float WARDEN_GUARD_DAMAGE_MULTIPLIER = 0.20F;
 
     // ------------------------------------------------------------ 服务端状态
 
@@ -120,12 +135,17 @@ public class TrialHumanoid extends Monster {
     private boolean telegraphing;
     private boolean slashWindup;
     private boolean hyperArmor;
+    private boolean guarding;
     /** M5 双光丝连接板（仅服务端使用）。 */
     private EnemyLinks.Board supportLinks = new EnemyLinks.Board();
     /** M7 锁定状态机（仅服务端使用）。 */
     private EnemyLock archerLock = new EnemyLock();
     /** M7 是否处于掩体遮挡导致的双倍衰减中（仅服务端计算并同步给客户端）。 */
     private boolean lockDecaying;
+    /** 最近一次空弦干响的 tick；随 DATA_LOCK_FEINT_PULSE 同步。 */
+    private int lastLockFeintPulseTick;
+    /** 房间在被动人形受伤时挂上的通知回调；只存在于服务端内存，不参与存档。 */
+    private BiConsumer<ServerPlayer, TrialHumanoid> passiveHarmedHandler;
     /** 回蓝光丝去重：同一 gameTime 只让第一只 M5 的 addMana 生效。 */
     private long lastSupportManaTick = Long.MIN_VALUE;
 
@@ -171,6 +191,7 @@ public class TrialHumanoid extends Monster {
         builder.define(DATA_LOCK_DIR_X, 0.0F);
         builder.define(DATA_LOCK_DIR_Y, 0.0F);
         builder.define(DATA_LOCK_DIR_Z, 0.0F);
+        builder.define(DATA_LOCK_FEINT_PULSE, 0);
     }
 
     // ------------------------------------------------------------ 读数（双端）
@@ -257,6 +278,20 @@ public class TrialHumanoid extends Monster {
         return this.entityData.get(DATA_LOCK_DIR_Z);
     }
 
+    /** 最近一次空弦干响的实体 tick；没有任何干响时为 0。 */
+    public int getLockFeintPulseTick() {
+        return this.entityData.get(DATA_LOCK_FEINT_PULSE);
+    }
+
+    /** {@link #getLockFeintPulseTick()} 的短别名，供客户端特效读取。 */
+    public int getLockFeintPulse() {
+        return getLockFeintPulseTick();
+    }
+
+    public boolean isGuarding() {
+        return (getFlags() & FLAG_GUARDING) != 0;
+    }
+
     public boolean isCastingPose() {
         return getCombatPose().isCast();
     }
@@ -282,6 +317,24 @@ public class TrialHumanoid extends Monster {
             this.entityData.set(DATA_POSE_START, this.tickCount);
         }
         this.slashWindup = active;
+    }
+
+    /**
+     * 服务端设置正面格挡位；同步 DATA_FLAGS 的 FLAG_GUARDING 立即生效，
+     * 这样同一 tick 的 hurtServer 就能读到最新格挡状态。
+     */
+    public void setGuarding(boolean active) {
+        if (this.guarding == active) {
+            return;
+        }
+        this.guarding = active;
+        int flags = getFlags();
+        if (active) {
+            flags |= FLAG_GUARDING;
+        } else {
+            flags &= ~FLAG_GUARDING;
+        }
+        this.entityData.set(DATA_FLAGS, (byte) flags);
     }
 
     /** 前摇临时霸体：大幅拉高击退抗性，防止被普通轻击无限打断/推走。 */
@@ -334,6 +387,11 @@ public class TrialHumanoid extends Monster {
         return this.archerLock;
     }
 
+    /** RoomRuntime 用它接收被动人形被玩家误伤的通知（由房间统一扣理智 / 激怒）。 */
+    public void setPassiveHarmedHandler(BiConsumer<ServerPlayer, TrialHumanoid> handler) {
+        this.passiveHarmedHandler = handler;
+    }
+
     // ------------------------------------------------------------ 种类切换
 
     /**
@@ -349,7 +407,11 @@ public class TrialHumanoid extends Monster {
             this.brain.setKind(kind);
             this.vitals = EnemyVitals.forProfile(EnemyProfile.of(kind));
             this.supportLinks = new EnemyLinks.Board();
-            this.archerLock = new EnemyLock();
+            this.archerLock = new EnemyLock(kind == EnemyKind.M7_EMPTY_STRING
+                    ? EnemyLock.DEFAULT_CONFIG.withEmptyStringVariant(true)
+                    : EnemyLock.DEFAULT_CONFIG);
+            this.lockDecaying = false;
+            this.lastLockFeintPulseTick = 0;
             this.lastSupportManaTick = Long.MIN_VALUE;
             if (this.getHealth() > this.getMaxHealth()) {
                 this.setHealth(this.getMaxHealth());
@@ -386,19 +448,47 @@ public class TrialHumanoid extends Monster {
         this.hyperArmor = false;
         this.telegraphing = false;
         this.slashWindup = false;
+        this.guarding = false;
         refreshKnockbackResistance();
         this.setItemSlot(EquipmentSlot.MAINHAND, weaponFor(kind));
         this.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+        if (kind == EnemyKind.M3_STRIKER) {
+            this.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.IRON_SWORD));
+        }
     }
 
-    private static ItemStack weaponFor(EnemyKind kind) {
+    /** 拟态体初始显示名：未显形前分别伪装成静默病患 / 观测长弓手，不靠头顶名牌提前剧透。 */
+    public static Component initialDisplayName(EnemyKind kind) {
+        EnemyKind shown = switch (kind) {
+            case M1_DISGUISED -> EnemyKind.PASSIVE_PATIENT;
+            case M7_EMPTY_STRING -> EnemyKind.M7_ARCHER;
+            default -> kind;
+        };
+        return Component.translatable("entity.ew.trial_humanoid." + shown.id());
+    }
+
+    /** 伪装清醒体暴走显形：瞬间抽出隐藏铁剑，并将头顶名牌切回真名。 */
+    public void revealDisguise() {
+        if (this.level().isClientSide() || getKind() != EnemyKind.M1_DISGUISED) {
+            return;
+        }
+        if (this.getItemBySlot(EquipmentSlot.MAINHAND).isEmpty()) {
+            this.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        }
+        this.setCustomName(Component.translatable("entity.ew.trial_humanoid." + EnemyKind.M1_DISGUISED.id()));
+    }
+
+    public static ItemStack weaponFor(EnemyKind kind) {
         return switch (kind) {
             case M1_FERAL -> ItemStack.EMPTY;
-            case M1_DISGUISED -> new ItemStack(Items.IRON_SWORD);
+            // 未暴走前空手藏刃，外观与静默病患高度一致；暴走时经 revealDisguise() 拔剑。
+            case M1_DISGUISED -> ItemStack.EMPTY;
             case M2_HEAVY, M2_OPPORTUNIST -> new ItemStack(Items.NETHERITE_SWORD);
             case M4_CASTER, M4_OVERDRAFT -> new ItemStack(EWMod.APPRENTICE_STAFF.get());
             case M5_SUPPORT -> new ItemStack(Items.ENCHANTED_BOOK);
-            case M7_ARCHER -> new ItemStack(Items.BOW);
+            case M7_ARCHER, M7_EMPTY_STRING -> new ItemStack(Items.BOW);
+            case M13_WARDEN, M3_STRIKER -> new ItemStack(Items.IRON_SWORD);
+            case PASSIVE_PATIENT -> ItemStack.EMPTY;
             default -> new ItemStack(Items.IRON_SWORD);
         };
     }
@@ -463,11 +553,39 @@ public class TrialHumanoid extends Monster {
         // 服务端权威护盾减伤：同一目标无论挂了几条金白丝，每次受击只乘一次 0.75。
         boolean shielded = EnemyLinkService.isShielded(level, this.getId());
         float effective = EnemyLinkService.reduceDamage(amount, shielded);
+        EnemyKind kind = getKind();
+        boolean guardBlocked = kind == EnemyKind.M13_WARDEN
+                && isGuarding()
+                && this.brain.pose() == CombatPose.WARDEN_GUARD
+                && blockedFromFront(source);
+        if (guardBlocked) {
+            effective *= WARDEN_GUARD_DAMAGE_MULTIPLIER;
+        }
         boolean hurt = super.hurtServer(level, source, effective);
         if (!hurt) {
             return false;
         }
-        EnemyKind kind = getKind();
+        if (guardBlocked) {
+            this.playSound(SoundEvents.SHIELD_BLOCK.value(), 0.85F, 1.0F);
+        }
+        if (kind == EnemyKind.M3_STRIKER
+                && (this.brain.pose() == CombatPose.STRIKER_SIDESTEP
+                || this.brain.pose() == CombatPose.STRIKER_FLURRY)) {
+            // 速袭体无霸体、0 击退抗性：任意命中 / 击退都立即打断侧滑或二连，并进入喘息。
+            this.brain.forcePose(CombatPose.IDLE);
+            this.brain.setAttackCooldown(EnemyProfile.of(kind).cooldownTicks());
+            this.getNavigation().stop();
+            this.setSlashWindup(false);
+        }
+        if (kind == EnemyKind.PASSIVE_PATIENT) {
+            // 被动人形绝不主动仇恨；扣理智 / 激怒由回调交给房间结算，避免多段伤害重复重罚。
+            this.setTarget(null);
+            if (source.getEntity() instanceof ServerPlayer attacker
+                    && this.passiveHarmedHandler != null) {
+                this.passiveHarmedHandler.accept(attacker, this);
+            }
+            return true;
+        }
         if (kind == EnemyKind.M5_SUPPORT) {
             // 辅策体被近身攻击命中：立刻断开全部光丝并进入 40 tick 恢复冷却。
             breakSupportLinks(level);
@@ -482,11 +600,25 @@ public class TrialHumanoid extends Monster {
             this.brain.setAttackCooldown(20);
             this.enemySound(SoundEvents.GLASS_BREAK, 0.45F, 1.4F);
         }
-        if (kind != EnemyKind.M1_FERAL && this.getTarget() == null
+        if (kind != EnemyKind.M1_FERAL && kind != EnemyKind.PASSIVE_PATIENT
+                && this.getTarget() == null
                 && source.getEntity() instanceof Player attacker && attacker.isAlive()) {
             this.setTarget(attacker);
         }
         return true;
+    }
+
+    /**
+     * 物理攻击是否来自正面格挡扇区：近战直接实体或箭矢命中点必须在正面，
+     * 纯法术 / 环境伤害不享受格挡。
+     */
+    private boolean blockedFromFront(DamageSource source) {
+        var direct = source.getDirectEntity();
+        if (!(direct instanceof LivingEntity) && !(direct instanceof AbstractArrow)) {
+            return false;
+        }
+        return EnemyGoals.inFront(this, direct.getX(), direct.getZ(),
+                WARDEN_GUARD_HALF_ANGLE_DEG);
     }
 
     /** M5 受击打断：清空连接、撤销目标身上的护盾名册、同步给客户端并进入 40 tick 冷却。 */
@@ -521,7 +653,7 @@ public class TrialHumanoid extends Monster {
         if (kind == EnemyKind.M5_SUPPORT) {
             brain.setPose(CombatPose.SUPPORT_CHANT);
             tickSupportLinks(level);
-        } else if (kind == EnemyKind.M7_ARCHER) {
+        } else if (kind == EnemyKind.M7_ARCHER || kind == EnemyKind.M7_EMPTY_STRING) {
             tickArcherLock(level);
         }
     }
@@ -597,8 +729,8 @@ public class TrialHumanoid extends Monster {
     }
 
     /**
-     * M7 观测长弓手：服务端权威地推进 {@link EnemyLock} 状态机（6 / 24 / 8 / 36 tick）、
-     * 校验掩体遮挡与出手前视线，并在收到未遮挡的 {@link EnemyLock.Shot} 时发射物理箭矢。
+     * M7 / 空弦共用的服务端锁定推进。真 M7 用 5/18/6/24；空弦首轮假锁只演奏干响，
+     * 二段快真锁才允许生成物理箭矢。真正的干响 / 箭矢处理都在这里，不在客户端。
      */
     private void tickArcherLock(ServerLevel level) {
         LivingEntity target = this.getTarget();
@@ -636,14 +768,23 @@ public class TrialHumanoid extends Monster {
         }
 
         EnemyLock.Shot shot = this.archerLock.takeShot();
-        if (shot != null && !shot.blocked()) {
-            // 被掩体挡住（blocked）时直接空放，不生成箭矢——绝不穿墙 / 魔法追踪。
+        if (shot != null && shot.feint()) {
+            // 首轮假锁：绝不生成 Arrow，只给低音空弦干响，并记录最近一次干响 tick 供客户端瞬闪。
+            this.lastLockFeintPulseTick = this.tickCount;
+            this.entityData.set(DATA_LOCK_FEINT_PULSE, this.lastLockFeintPulseTick);
+            level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.CROSSBOW_QUICK_CHARGE_1.value(), SoundSource.HOSTILE, 0.75F, 0.55F);
+            this.enemySound(SoundEvents.ARROW_HIT_PLAYER, 0.58F, 0.55F);
+        } else if (shot != null && !shot.blocked()) {
+            // 二段真锁 / 普通 M7：被掩体挡住时绝不生成箭矢（不穿墙 / 不魔法追踪）。
             fireLockedArrow(level, shot);
         } else if (shot != null) {
             // 确认期最后瞬间躲进掩体挡住箭路：同样给一声闷响反馈。
             this.enemySound(SoundEvents.ARROW_SHOOT, 0.45F, 0.65F);
         }
-        this.brain.setPose(this.archerLock.isAiming() ? CombatPose.ARCHER_AIM : CombatPose.IDLE);
+        CombatPose aimingPose = getKind() == EnemyKind.M7_EMPTY_STRING
+                ? CombatPose.ARCHER_AIM_UPRIGHT : CombatPose.ARCHER_AIM;
+        this.brain.setPose(this.archerLock.isAiming() ? aimingPose : CombatPose.IDLE);
         publishLock();
     }
 
@@ -673,6 +814,10 @@ public class TrialHumanoid extends Monster {
      * {@link EnemyBrain#selectFeralTarget(List)}。
      */
     private void retarget(ServerLevel level) {
+        if (getKind() == EnemyKind.PASSIVE_PATIENT) {
+            this.setTarget(null);
+            return;
+        }
         if (this.tickCount % 6 != 0) {
             LivingEntity current = this.getTarget();
             if (current != null && current.isAlive()) {
@@ -687,6 +832,10 @@ public class TrialHumanoid extends Monster {
     }
 
     private void selectNearestPlayer(ServerLevel level) {
+        if (getKind() == EnemyKind.PASSIVE_PATIENT) {
+            this.setTarget(null);
+            return;
+        }
         Player best = null;
         double bestDist = Double.MAX_VALUE;
         for (Player player : level.getEntitiesOfClass(Player.class,
@@ -850,6 +999,9 @@ public class TrialHumanoid extends Monster {
         if (this.slashWindup) {
             flags |= FLAG_SLASH_WINDUP;
         }
+        if (this.guarding) {
+            flags |= FLAG_GUARDING;
+        }
         this.entityData.set(DATA_FLAGS, (byte) flags);
         LivingEntity target = this.getTarget();
         this.entityData.set(DATA_TARGET_ID, target == null ? 0 : target.getId());
@@ -874,6 +1026,7 @@ public class TrialHumanoid extends Monster {
         this.entityData.set(DATA_LOCK_DIR_X, (float) this.archerLock.fixedDirX());
         this.entityData.set(DATA_LOCK_DIR_Y, (float) this.archerLock.fixedDirY());
         this.entityData.set(DATA_LOCK_DIR_Z, (float) this.archerLock.fixedDirZ());
+        this.entityData.set(DATA_LOCK_FEINT_PULSE, this.lastLockFeintPulseTick);
     }
 
     // ------------------------------------------------------------ 存档
@@ -908,6 +1061,9 @@ public class TrialHumanoid extends Monster {
                 input.getIntOr("EWSweepCooldown", 0),
                 input.getBooleanOr("EWEnraged", this.brain.isEnraged()),
                 input.getBooleanOr("EWProvoked", false));
+        if (kind == EnemyKind.M1_DISGUISED && this.brain.isEnraged()) {
+            revealDisguise();
+        }
         publishBrain();
     }
 

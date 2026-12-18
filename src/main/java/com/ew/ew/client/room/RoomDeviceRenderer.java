@@ -9,6 +9,7 @@ import com.ew.ew.trial.room.RoomDevices.DeviceView;
 import com.ew.ew.trial.room.RoomPlan;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Axis;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -82,6 +83,7 @@ public final class RoomDeviceRenderer {
                 continue;
             }
             switch (d.type()) {
+                case R3_RECORD_TERMINAL -> drawRecord(quadVc, pose, cam, d, continuousTick, false);
                 case R2_POWER_ARRAY -> drawPowerCoreFaces(quadVc, pose, cam, d, continuousTick, seconds);
                 case M12_TERMINAL -> drawTerminalScreenFace(quadVc, pose, cam, playerPos, d, continuousTick);
                 default -> {
@@ -105,9 +107,49 @@ public final class RoomDeviceRenderer {
                         continuousTick, seconds, partialTick);
                 case M12_TERMINAL -> drawTerminalGeometry(lineVc, pose, cam, playerPos, d,
                         continuousTick, seconds, perceptionOn, perceptionPulse);
+                case R3_RECORD_TERMINAL -> drawRecord(lineVc, pose, cam, d, continuousTick, true);
             }
         }
         buffers.endBatch(RenderTypes.dragonRays());
+    }
+
+    private static void drawRecord(VertexConsumer vc, PoseStack pose, Vec3 cam, DeviceView d,
+                                   double tick, boolean edges) {
+        pose.pushPose();
+        pose.translate(d.x() + 0.5 - cam.x, d.y() + 2.035 - cam.y, d.z() + 0.5 - cam.z);
+        if (d.state() == DeviceState.RECORD_COLLECTED) {
+            if (edges) drawHorizontalRing(vc, pose.last(), 0.16, 0.012, 0x505D65, 0.48F, 24);
+            pose.popPose();
+            return;
+        }
+        float breath = (float) Math.sin(tick * 0.095 + d.id());
+        if (edges) {
+            for (int i = 0; i < 3; i++) {
+                double a = tick * 0.035 + i * Math.PI * 2 / 3;
+                drawHorizontalArc(vc, pose.last(), a, a + 1.75, 0.41, 0.434, 12,
+                        0x89EDFF, 0.62F + 0.16F * breath);
+            }
+        }
+        pose.translate(0, 0.43 + breath * 0.035, 0);
+        pose.mulPose(Axis.YP.rotation((float) Math.atan2(facingX(d.facingOrdinal()), facingZ(d.facingOrdinal()))));
+        pose.mulPose(Axis.XP.rotationDegrees(-90));
+        PoseStack.Pose mat = pose.last();
+        if (!edges) {
+            debugQuad3D(vc, mat, -0.43,0,-0.27, 0.43,0,-0.27, 0.43,0,0.27, -0.43,0,0.27,
+                    0x87E6F9, 0.26F);
+        } else {
+            int rim = RuneGeometry.color(0xC6F9FF, 0.86);
+            for (int sign : new int[]{-1, 1}) {
+                double x = sign * 0.43, z = sign * 0.27;
+                RuneGeometry.quad(vc, mat, -0.44,z-0.009, 0.44,z-0.009, 0.44,z+0.009, -0.44,z+0.009, rim);
+                RuneGeometry.quad(vc, mat, x-0.009,-0.27, x+0.009,-0.27, x+0.009,0.27, x-0.009,0.27, rim);
+            }
+            for (int i = 0; i < 3; i++) {
+                double z = 0.12 - i * 0.12, end = 0.31 - i * 0.11;
+                RuneGeometry.quad(vc, mat, -0.31,z-0.014, end,z-0.014, end,z+0.014, -0.31,z+0.014, rim);
+            }
+        }
+        pose.popPose();
     }
 
     private static double distSqTo(Vec3 cam, DeviceView d) {

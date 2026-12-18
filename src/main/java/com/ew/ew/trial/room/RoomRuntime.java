@@ -1,5 +1,7 @@
 package com.ew.ew.trial.room;
 
+import com.ew.ew.enemy.EnemyProfile;
+import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.net.RoomDevicesPayload;
 import com.ew.ew.player.PlayerStats;
@@ -19,7 +21,9 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -49,6 +53,12 @@ public final class RoomRuntime {
 
     /** C2S 动作包允许的最远交互距离（格）；右键路径本身受原版方块交互距离限制。 */
     public static final double MAX_ACTION_RANGE = 6.0D;
+    /** S27：误伤被动人形每次扣攻击者 8.0 理智。 */
+    public static final double PASSIVE_HURT_SANITY_PENALTY = 8.0D;
+    /** S27：同一攻击者连续误伤被动人形的结算冷却（tick）。 */
+    public static final int PASSIVE_HURT_COOLDOWN_TICKS = 40;
+    /** S27：误伤被动人形时，激怒该半径内尚未暴走的 M1_DISGUISED。 */
+    public static final double PASSIVE_AGGRO_RADIUS = 16.0D;
 
     /** 房间结果。{@code CLEARED} 只在状态跃迁的那一次 tick 返回（保证只触发一次 clear 信号）。 */
     public enum Outcome {
@@ -71,6 +81,12 @@ public final class RoomRuntime {
     private final ServerPlayer owner;
     private final RoomDevices devices;
     private final List<Mob> wave = new ArrayList<>();
+    /** S27：被动人形单独托管，绝不进入 wave / 敌对存活数 / 清场阻塞判断。 */
+    private final List<Mob> passives = new ArrayList<>();
+    /** 同一攻击者在冷却窗口内只扣一次理智，防多段 AOE / 连击重复惩罚。 */
+    private final Map<Integer, Long> lastPassivePenaltyTick = new HashMap<>();
+    /** 试炼当前房间进度 0..1（ENTRY=0 / 后续按 (room-1)/(LAST-1) 线性）；调试房默认 0。 */
+    private double actProgress01;
 
     private Outcome outcome = Outcome.ONGOING;
     private boolean cleared;
@@ -149,6 +165,11 @@ public final class RoomRuntime {
         return java.util.Collections.unmodifiableList(wave);
     }
 
+    /** R3 的两名被动人形；只读视图，不计入敌对 wave。 */
+    public List<Mob> passives() {
+        return java.util.Collections.unmodifiableList(passives);
+    }
+
     public boolean cleared() {
         return cleared;
     }
@@ -165,6 +186,11 @@ public final class RoomRuntime {
         return entity instanceof Mob mob && wave.contains(mob);
     }
 
+    /** 是否为该房间独立托管的被动人形（不影响 ownsMob 的敌对归属语义）。 */
+    public boolean ownsPassive(Entity entity) {
+        return entity instanceof Mob mob && passives.contains(mob);
+    }
+
     public boolean ownedBy(ServerPlayer player) {
         return player != null && owner != null && owner.getUUID().equals(player.getUUID());
     }
@@ -178,6 +204,17 @@ public final class RoomRuntime {
         this.allowPostClearInteract = allow;
     }
 
+    /**
+     * 在 {@link #spawnWave()} 之前设置试炼房间进度（0..1），用于 S27 混淆变体曲线。
+     * 已刷怪后调用无效，避免中途改掉本房已经抽出的教学样本。
+     */
+    public void setActProgress01(double progress) {
+        if (spawned || !Double.isFinite(progress)) {
+            return;
+        }
+        this.actProgress01 = Math.max(0.0D, Math.min(1.0D, progress));
+    }
+
     // ------------------------------------------------------------ 刷怪
 
     /**
@@ -189,11 +226,31 @@ public final class RoomRuntime {
             return;
         }
         spawned = true;
-        for (RoomPlan.Spawn spawn : RoomPlan.spawns(spec.kind())) {
+        List<RoomPlan.Spawn> baseSpawns = RoomPlan.spawns(spec.kind());
+        List<EnemyKind> baseKinds = new ArrayList<>(baseSpawns.size());
+        for (RoomPlan.Spawn spawn : baseSpawns) {
+            baseKinds.add(spawn.kind());
+        }
+        // S27：曲线只换同族原型；前 20% 进度（ENTRY / 调试默认）恒为 0% 变体。
+        List<EnemyKind> resolvedKinds = EnemyProfile.applyVariantCurve(
+                baseKinds, actProgress01, spec.seed());
+        for (int i = 0; i < baseSpawns.size(); i++) {
+            RoomPlan.Spawn spawn = baseSpawns.get(i);
             RoomPlan.Point at = spawn.at();
-            TrialHumanoid mob = spawnHumanoid(spawn.kind(), at.x(), at.y(), at.z());
+            EnemyKind resolvedKind = i < resolvedKinds.size() ? resolvedKinds.get(i) : spawn.kind();
+            TrialHumanoid mob = spawnHumanoid(resolvedKind, at.x(), at.y(), at.z());
             if (mob != null) {
                 wave.add(mob);
+            }
+        }
+        if (spec.kind() == RoomPlan.RoomKind.R3_SILENT_WARD) {
+            // 被动人形独立列表：不进入 wave，不参与 clear / fail / 存活数。
+            for (RoomPlan.Point at : RoomPlan.r3PassiveSpawns()) {
+                TrialHumanoid patient = spawnHumanoid(EnemyKind.PASSIVE_PATIENT,
+                        at.x(), at.y(), at.z());
+                if (patient != null) {
+                    passives.add(patient);
+                }
             }
         }
         commit();
@@ -210,13 +267,16 @@ public final class RoomRuntime {
         mob.setHealth(mob.getMaxHealth());
         mob.snapTo(x, y, z, facingYaw(x, z), 0.0F);
         mob.addTag(TRIAL_TAG);
-        mob.setCustomName(Component.translatable("entity.ew.trial_humanoid." + kind.id()));
+        mob.setCustomName(TrialHumanoid.initialDisplayName(kind));
         mob.setCustomNameVisible(true);
         mob.setPersistenceRequired();
         if (!level.addFreshEntity(mob)) {
             return null;
         }
-        if (owner != null && owner.isAlive() && !owner.isSpectator()) {
+        if (kind == EnemyKind.PASSIVE_PATIENT) {
+            mob.setTarget(null);
+            mob.setPassiveHarmedHandler(this::onPassiveHarmed);
+        } else if (owner != null && owner.isAlive() && !owner.isSpectator()) {
             mob.setTarget(owner);
         }
         return mob;
@@ -279,6 +339,8 @@ public final class RoomRuntime {
             }
         }
         wave.removeIf(mob -> mob.isDeadOrDying() || mob.isRemoved());
+        // 被动人形可以自然死亡 / 被外部清理；永远不参与「敌人异常离场」判负。
+        passives.removeIf(mob -> mob.isDeadOrDying() || mob.isRemoved());
 
         // 2) 状态机：R1 读条 / R2 四态供能 / M12 敌怪靠近触发。
         RoomDevices.Events events = devices.tick(level.getGameTime(), probe);
@@ -287,9 +349,12 @@ public final class RoomRuntime {
 
         // 3) 通关判定（纯函数，可单测）：已经发过 clear 信号后永远不再发。
         boolean allObservations = devices.allObservationDisabled();
-        if (shouldSignalClear(spec.kind(), allObservations, wave.isEmpty(), cleared)) {
-            // 安全非清敌通关：R1 两处观测全 DISABLED —— 先置通关，再安全 discard 残余敌人并清空 wave。
-            if (spec.kind() == RoomPlan.RoomKind.R1_OBSERVATION && allObservations) {
+        boolean allRecords = devices.allRecordsCollected();
+        if (shouldSignalClear(spec.kind(), allObservations, allRecords, wave.isEmpty(), cleared)) {
+            // 安全非清敌通关：R1 两处观测全 DISABLED / R3 集齐三份记录 —— 先置通关，
+            // 再安全 discard 残余敌人（以及 R3 被动人形）并清空列表。
+            if ((spec.kind() == RoomPlan.RoomKind.R1_OBSERVATION && allObservations)
+                    || spec.kind() == RoomPlan.RoomKind.R3_SILENT_WARD) {
                 return safeClear();
             }
             // 常规清场（R1 也可清怪通关；R2 靠击杀全部敌人）。
@@ -313,10 +378,26 @@ public final class RoomRuntime {
      * <ul>
      *   <li>已经发过 clear 信号（{@code alreadyCleared=true}）→ 永不再次发出；</li>
      *   <li>R1 且两处观测全 DISABLED → 即使 wave 还有敌人也通关（非清敌通关）；</li>
-     *   <li>其余情况 wave 为空即通关（R1 清怪通关 / R2 杀光）。</li>
+     *   <li>R3 且三份模拟记录全收集 → 即使 wave 还有敌人也通关；</li>
+     *   <li>其余情况 wave 为空即通关（R1 清怪通关 / R2 杀光 / R3 清场）。</li>
+     *   <li>被动人形不传入、也不阻塞判定。</li>
      * </ul>
+     *
+     * <p>4 参重载保留 S26 测试 / 调用方兼容：R3 时第 2 个布尔值按「记录集齐」解释；
+     * R1 仍按「观测全关」解释；R2 忽略该值。
      */
-    public static boolean shouldSignalClear(RoomPlan.RoomKind kind, boolean allObservationsDisabled,
+    public static boolean shouldSignalClear(RoomPlan.RoomKind kind, boolean objectiveComplete,
+                                            boolean waveEmpty, boolean alreadyCleared) {
+        return shouldSignalClear(kind, objectiveComplete, objectiveComplete,
+                waveEmpty, alreadyCleared);
+    }
+
+    /**
+     * S27 显式双目标版本：R1 读 allObservations，R3 读 allRecords；两者都只发一次 clear。
+     */
+    public static boolean shouldSignalClear(RoomPlan.RoomKind kind,
+                                            boolean allObservationsDisabled,
+                                            boolean allRecordsCollected,
                                             boolean waveEmpty, boolean alreadyCleared) {
         if (alreadyCleared) {
             return false;
@@ -324,23 +405,34 @@ public final class RoomRuntime {
         if (kind == RoomPlan.RoomKind.R1_OBSERVATION && allObservationsDisabled) {
             return true;
         }
+        if (kind == RoomPlan.RoomKind.R3_SILENT_WARD && allRecordsCollected) {
+            return true;
+        }
         return waveEmpty;
     }
 
-    /** 先置 cleared，再 discard 残余敌人并清空 wave；之后 tick 不会再报 FAILED / 再发 CLEARED。 */
+    /**
+     * 先置 cleared，再 discard 残余敌人与被动人形并清空两份列表；
+     * 之后 tick 不会再报 FAILED / 再发 CLEARED。
+     */
     private Outcome safeClear() {
         cleared = true;
-        for (Mob mob : List.copyOf(wave)) {
-            if (!mob.isRemoved()) {
-                mob.discard();
-            }
-        }
-        wave.clear();
+        discardAll(wave);
+        discardAll(passives);
         outcome = Outcome.CLEARED;
         if (listener != null) {
             listener.onCleared(this);
         }
         return Outcome.CLEARED;
+    }
+
+    private static void discardAll(List<Mob> mobs) {
+        for (Mob mob : List.copyOf(mobs)) {
+            if (!mob.isRemoved()) {
+                mob.discard();
+            }
+        }
+        mobs.clear();
     }
 
     private Outcome fail(String reason) {
@@ -562,7 +654,56 @@ public final class RoomRuntime {
         }
     }
 
-    /** 装置锚点命中箱：R2 供能阵列 3×3×4；观测装置 / M12 终端 2×2×3。 */
+    /**
+     * S27：玩家误伤被动人形的唯一有限惩罚入口。
+     *
+     * <p>同一攻击者 40 tick 内只扣一次 8.0 理智（防单次多段 / AOE 连扣）；
+     * 同时让患者 16 格内尚未暴走的 M1_DISGUISED 进入 provoke 惊醒流程。
+     * 患者永远不在 wave 内，这个惩罚不会改动清场条件，也不会因误伤把人卡在房间里：
+     * R3 仍然可以靠三份记录或击杀全部敌对者通关。
+     *
+     * @return true = 本次确实结算了一次惩罚
+     */
+    public boolean onPassiveHarmed(ServerPlayer attacker, Mob patient) {
+        if (stopped || outcome != Outcome.ONGOING || attacker == null || !attacker.isAlive()
+                || attacker.level() != level || !ownsPassive(patient)) {
+            return false;
+        }
+        long now = level.getGameTime();
+        Long last = lastPassivePenaltyTick.get(attacker.getId());
+        long lastTick = last == null ? Long.MIN_VALUE : last;
+        if (!passivePenaltyAllowed(now, lastTick)) {
+            return false;
+        }
+        lastPassivePenaltyTick.put(attacker.getId(), now);
+        PlayerStats.addSanity(attacker, -PASSIVE_HURT_SANITY_PENALTY);
+        double radiusSq = PASSIVE_AGGRO_RADIUS * PASSIVE_AGGRO_RADIUS;
+        for (Mob mob : wave) {
+            if (mob instanceof TrialHumanoid humanoid
+                    && humanoid.isAlive()
+                    && humanoid.getKind() == EnemyKind.M1_DISGUISED
+                    && !humanoid.brain().isEnraged()
+                    && humanoid.distanceToSqr(patient) <= radiusSq) {
+                // 只走现有 provoke：下一 tick 的 AI 会按正常 10t 惊醒前摇暴走，不跳过教学窗口。
+                humanoid.brain().provoke();
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 纯逻辑冷却判断（S27 单测用）：同攻击者 40 tick 内只允许一次误伤惩罚。
+     * 时间倒流 / 新维度 gameTime 回退时视为可惩罚，避免永久堵死。
+     */
+    public static boolean passivePenaltyAllowed(long now, long lastPenaltyTick) {
+        if (lastPenaltyTick == Long.MIN_VALUE) {
+            return true;
+        }
+        long elapsed = now - lastPenaltyTick;
+        return elapsed < 0L || elapsed >= PASSIVE_HURT_COOLDOWN_TICKS;
+    }
+
+    /** 装置锚点命中箱：R2 供能阵列 3×3×4；观测装置 / M12 / 记录终端 2×2×3。 */
     public static AABB hitBox(RoomDevices.DeviceView view) {
         if (view.type() == RoomDevices.DeviceType.R2_POWER_ARRAY) {
             return new AABB(view.x() - 1.0D, view.y() - 1.0D, view.z() - 1.0D,
@@ -594,20 +735,17 @@ public final class RoomRuntime {
     // ------------------------------------------------------------ 结束 / 清理
 
     /**
-     * 停止本房间（试炼 finish / 调试 clear / 重开房间）：安全 discard 全部 wave、清空列表，
-     * 并向房内玩家发一份空快照让客户端缓存归零。幂等。
+     * 停止本房间（试炼 finish / 调试 clear / 重开房间）：安全 discard 全部 wave 与被动人形、
+     * 清空列表，并向房内玩家发一份空快照让客户端缓存归零。幂等。
      */
     public void stop() {
         if (stopped) {
             return;
         }
         stopped = true;
-        for (Mob mob : wave) {
-            if (!mob.isRemoved()) {
-                mob.discard();
-            }
-        }
-        wave.clear();
+        discardAll(wave);
+        discardAll(passives);
+        lastPassivePenaltyTick.clear();
         lastViews = List.of();
         broadcast(List.of());
     }

@@ -43,6 +43,7 @@ public final class RoomBuilder {
         switch (spec.kind()) {
             case R1_OBSERVATION -> buildObservationHall(level);
             case R2_POWER -> buildPowerChamber(level);
+            case R3_SILENT_WARD -> buildSilentWard(level);
             case LEGACY -> {
                 // LEGACY 的站点陈设由 Trials.layoutLegacy 接管；这里已搭好统一 31×31×15 科技外壳。
             }
@@ -68,6 +69,7 @@ public final class RoomBuilder {
             case R1_OBSERVATION -> refreshObservationDevice(level, device);
             case R2_POWER_ARRAY -> refreshPowerArray(level, device);
             case M12_TERMINAL -> refreshTerminal(level, device);
+            case R3_RECORD_TERMINAL -> refreshRecordTerminal(level, device);
         }
     }
 
@@ -503,6 +505,177 @@ public final class RoomBuilder {
         setRaw(level, cx, 71, cz, Blocks.LIGHTNING_ROD.defaultBlockState());
     }
 
+    // ================================================================ R3 · 静默病房（医疗隔离与观察窗）
+
+    private static void buildSilentWard(ServerLevel level) {
+        // 1) 冷白医疗瓷砖 + 灰绿/冷灰静默病区地板分区（严禁常驻红橙/紫灯，把色彩优先级留给战斗预警与异常感知）。
+        for (int x = RoomPlan.MIN_X + 1; x <= RoomPlan.MAX_X - 1; x++) {
+            for (int z = RoomPlan.MIN_Z + 1; z <= RoomPlan.MAX_Z - 1; z++) {
+                boolean mainCorridor = (Math.abs(x) <= 4 && z >= -13 && z <= 14)
+                        || (z >= -13 && z <= -7)
+                        || (z >= 4 && z <= 6);
+                boolean borderLine = (Math.abs(x) == 5 && z >= -6 && z <= 13)
+                        || (z == -6 && Math.abs(x) <= 13);
+                Block floor;
+                if (borderLine) {
+                    floor = Blocks.CYAN_TERRACOTTA; // 冷灰绿病房边界导引线
+                } else if (mainCorridor) {
+                    boolean tileAccent = ((x + z) & 3) == 0;
+                    floor = tileAccent ? Blocks.LIGHT_GRAY_CONCRETE : Blocks.SMOOTH_QUARTZ;
+                } else {
+                    floor = ((x + z) & 1) == 0 ? Blocks.LIGHT_GRAY_CONCRETE : Blocks.DEEPSLATE_TILES;
+                }
+                set(level, x, RoomPlan.FLOOR_Y, z, floor);
+            }
+        }
+        // 中央走廊极简冷白导引灯点（稀疏节制，局部留暗营造静默病房压迫感）
+        for (int z : new int[]{11, 5, -7, -12}) {
+            set(level, 0, RoomPlan.FLOOR_Y, z, Blocks.SEA_LANTERN);
+        }
+        set(level, -9, RoomPlan.FLOOR_Y, -10, Blocks.SEA_LANTERN);
+        set(level, 7, RoomPlan.FLOOR_Y, -10, Blocks.SEA_LANTERN);
+
+        // 2) 南入口消毒气闸门廊（z = 9..14，x = ±5 两侧竖框 + z=9 顶部冷白消毒拱，中央 9 格完全通透）
+        for (int z = 9; z <= 14; z++) {
+            for (int side : new int[]{-5, 5}) {
+                for (int y = 65; y <= 69; y++) {
+                    if (z == 9 || z == 14) {
+                        set(level, side, y, z, y == 69 ? Blocks.SMOOTH_QUARTZ : Blocks.WAXED_CUT_COPPER);
+                    } else if (y == 65) {
+                        set(level, side, y, z, Blocks.SMOOTH_QUARTZ);
+                    } else if (y == 66 || y == 67) {
+                        setRaw(level, side, y, z, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+                    } else if (y == 68) {
+                        set(level, side, y, z, Blocks.CYAN_TERRACOTTA);
+                    }
+                }
+            }
+        }
+        for (int x = -5; x <= 5; x++) {
+            set(level, x, 69, 9, Math.abs(x) <= 1 ? Blocks.SEA_LANTERN : Blocks.SMOOTH_QUARTZ);
+            set(level, x, 70, 9, Blocks.CYAN_TERRACOTTA);
+        }
+
+        // 3) 西翼隔离病房（x = -14..-6, z = -5..6）：磨砂观察窗墙 + 两处 3 格宽敞门洞 + 内部隔离窗 + 两张医疗床
+        buildWardObservationWallZ(level, -6, -5, 6);
+        // 内部分隔窗（z = 0，x = -14..-9，留 x = -8..-7 内部连通通道）
+        for (int x = -14; x <= -9; x++) {
+            set(level, x, 65, 0, Blocks.SMOOTH_QUARTZ);
+            setRaw(level, x, 66, 0, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+            setRaw(level, x, 67, 0, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+            set(level, x, 68, 0, Blocks.CYAN_TERRACOTTA);
+        }
+        // 两张靠西墙静默病床（避开 PASSIVE_A (-10.5,3.5) 与 DISGUISED (-10.5,-2.5)）
+        buildMedicalBed(level, -14, 4);
+        buildMedicalBed(level, -14, -4);
+
+        // 4) 中央护士站（环抱记录 ② (0,65,0)，朝南完全敞开，半高陶瓷柜台 + 四角极细玻璃隔屏，不遮视野）
+        for (int x = -3; x <= 3; x++) {
+            set(level, x, 65, -2, Math.abs(x) == 3 ? Blocks.CYAN_TERRACOTTA : Blocks.SMOOTH_QUARTZ);
+            if (Math.abs(x) <= 2) {
+                setRaw(level, x, 66, -2, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+            }
+        }
+        for (int z = -1; z <= 1; z++) {
+            set(level, -3, 65, z, Blocks.SMOOTH_QUARTZ);
+            set(level, 3, 65, z, Blocks.SMOOTH_QUARTZ);
+        }
+        // 护士站上方低悬冷白顶棚（y = 70，局部 1 格熄灭灯板强化孤寂感）
+        for (int x = -3; x <= 3; x++) {
+            for (int z = -2; z <= 2; z++) {
+                boolean rim = Math.abs(x) == 3 || Math.abs(z) == 2;
+                boolean lamp = x == 0 && z == 0;
+                boolean deadLamp = x == 2 && z == 0;
+                set(level, x, 70, z,
+                        lamp ? Blocks.SEA_LANTERN
+                                : deadLamp ? Blocks.GRAY_CONCRETE
+                                : rim ? Blocks.CYAN_TERRACOTTA : Blocks.SMOOTH_QUARTZ);
+            }
+        }
+        for (int sx : new int[]{-3, 3}) {
+            for (int sz : new int[]{-2, 2}) {
+                for (int y = 71; y <= 77; y++) {
+                    setRaw(level, sx, y, sz, Blocks.IRON_CHAIN.defaultBlockState());
+                }
+            }
+        }
+
+        // 5) 东翼检查区（x = 6..14, z = -5..6）：观察窗墙 + 低隔断分隔 M12 终端 (10,65,2) 与记录 ③ (11,65,-3)
+        buildWardObservationWallZ(level, 6, -5, 6);
+        for (int x = 8; x <= 12; x++) {
+            set(level, x, 65, -1, Blocks.SMOOTH_QUARTZ);
+            setRaw(level, x, 66, -1, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+        }
+        // 东翼医疗检台点缀（靠北东角，绝不挡 M12 背面 (11,65,2) 和绕背路径 x=12..13）
+        set(level, 14, 65, 5, Blocks.SMOOTH_QUARTZ);
+        set(level, 13, 65, 5, Blocks.WAXED_CUT_COPPER);
+        set(level, 14, 65, -5, Blocks.SMOOTH_QUARTZ);
+
+        // 6) 北侧观察窗长廊（z = -6 分隔窗，中央 x=-5..5 敞开 + 两侧 x=±8..±9 侧门；长廊内设两根实心掩体柱防空弦/M7）
+        for (int x = -14; x <= 14; x++) {
+            if (Math.abs(x) <= 5 || Math.abs(x) == 8 || Math.abs(x) == 9) {
+                continue;
+            }
+            set(level, x, 65, -6, Blocks.SMOOTH_QUARTZ);
+            setRaw(level, x, 66, -6, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+            setRaw(level, x, 67, -6, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+            set(level, x, 68, -6, Blocks.CYAN_TERRACOTTA);
+        }
+        // 北廊两根实心医疗承重柱（掩体，100% 阻断 M7/空弦视线，与记录 ① (-11,-10)、病患 B (8.5,-10.5)、空弦 (11.5,-9.5) 完全错开）
+        for (int px : new int[]{-4, 3}) {
+            for (int dz = 0; dz <= 1; dz++) {
+                for (int y = 65; y <= 69; y++) {
+                    Block block = (y == 65 || y == 69) ? Blocks.SMOOTH_QUARTZ
+                            : (y == 67 ? Blocks.CYAN_TERRACOTTA : Blocks.DEEPSLATE_TILES);
+                    set(level, px, y, -10 + dz, block);
+                }
+            }
+        }
+
+        // 7) 医疗风冷白横梁顶棚（z = -10, -5, 0, 5, 10，夹杂局部失效暗灯板）
+        for (int z : new int[]{-10, -5, 0, 5, 10}) {
+            for (int x = -14; x <= 14; x++) {
+                boolean fixture = Math.abs(x) == 6 || x == 0;
+                boolean failed = (z == -5 && x == -6) || (z == 5 && x == 6);
+                set(level, x, 76, z,
+                        fixture ? (failed ? Blocks.GRAY_CONCRETE : Blocks.SEA_LANTERN)
+                                : Blocks.SMOOTH_QUARTZ);
+                set(level, x, 77, z, Blocks.CYAN_TERRACOTTA);
+            }
+        }
+    }
+
+    /** R3 病房纵向观察窗隔墙：保留 z=2..4 与 z=-4..-2 两处 3 格宽门洞，其余做陶瓷底座 + 磨砂观察窗。 */
+    private static void buildWardObservationWallZ(ServerLevel level, int wallX, int minZ, int maxZ) {
+        for (int z = minZ; z <= maxZ; z++) {
+            boolean doorway = (z >= 2 && z <= 4) || (z >= -4 && z <= -2);
+            if (doorway) {
+                set(level, wallX, 68, z, Blocks.SMOOTH_QUARTZ);
+                set(level, wallX, 69, z, Blocks.CYAN_TERRACOTTA);
+                continue;
+            }
+            boolean pillar = z == minZ || z == maxZ || z == 0;
+            for (int y = 65; y <= 69; y++) {
+                if (pillar) {
+                    set(level, wallX, y, z, y == 68 ? Blocks.CYAN_TERRACOTTA : Blocks.SMOOTH_QUARTZ);
+                } else if (y == 65) {
+                    set(level, wallX, y, z, Blocks.SMOOTH_QUARTZ);
+                } else if (y == 66 || y == 67) {
+                    setRaw(level, wallX, y, z, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+                } else {
+                    set(level, wallX, y, z, y == 68 ? Blocks.CYAN_TERRACOTTA : Blocks.SMOOTH_QUARTZ);
+                }
+            }
+        }
+    }
+
+    /** 简约冷白病床陈设（2 格长，紧贴墙面，绝不阻挡走位）。 */
+    private static void buildMedicalBed(ServerLevel level, int headX, int z) {
+        set(level, headX, 65, z, Blocks.WHITE_CONCRETE);
+        set(level, headX + 1, 65, z, Blocks.LIGHT_GRAY_CONCRETE);
+        setStair(level, headX, 66, z, Direction.WEST, Half.BOTTOM, Blocks.QUARTZ_STAIRS);
+    }
+
     // ================================================================ 装置静态结构与状态切换
 
     private static void buildDeviceStructure(ServerLevel level, RoomDevices.DeviceView device) {
@@ -510,6 +683,7 @@ public final class RoomBuilder {
             case R1_OBSERVATION -> buildObservationDeviceBase(level, device);
             case R2_POWER_ARRAY -> buildPowerArrayFrame(level, device);
             case M12_TERMINAL -> buildTerminalStructure(level, device);
+            case R3_RECORD_TERMINAL -> buildRecordTerminalStructure(level, device);
         }
     }
 
@@ -668,6 +842,26 @@ public final class RoomBuilder {
         set(level, x, y + 1, z, screen);
     }
 
+    /**
+     * R3 模拟记录档案台（纤巧冷白医疗读卡柱，外观明显区别于厚重工业风 M12 终端，一眼认出是调查记录）。
+     */
+    private static void buildRecordTerminalStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        set(level, x, y, z, Blocks.SMOOTH_QUARTZ);
+        set(level, x, y + 1, z, Blocks.CYAN_CONCRETE);
+    }
+
+    private static void refreshRecordTerminal(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        boolean collected = d.state() == RoomDevices.DeviceState.RECORD_COLLECTED;
+        set(level, x, y, z, collected ? Blocks.LIGHT_GRAY_CONCRETE : Blocks.SMOOTH_QUARTZ);
+        set(level, x, y + 1, z, collected ? Blocks.GRAY_CONCRETE : Blocks.SEA_LANTERN);
+    }
+
     // ================================================================ 隐藏式 Light Block 氛围照明
 
     private static void placeAmbientLighting(ServerLevel level, RoomPlan.RoomKind kind) {
@@ -693,6 +887,15 @@ public final class RoomBuilder {
             setLightIfAir(level, 0, 71, 0, accentLight);
             setLightIfAir(level, 0, 68, 4, softLight);
             setLightIfAir(level, 0, 68, -4, softLight);
+        } else if (kind == RoomPlan.RoomKind.R3_SILENT_WARD) {
+            // 静默病房冷白重点补光：隔离病房观察窗内外、护士站与北侧长廊清晰可读，角落保有一丝冷清感。
+            setLightIfAir(level, -10, 68, 3, softLight);
+            setLightIfAir(level, -10, 68, -3, softLight);
+            setLightIfAir(level, 10, 68, 2, softLight);
+            setLightIfAir(level, 10, 68, -3, softLight);
+            setLightIfAir(level, 0, 68, 0, accentLight);
+            setLightIfAir(level, -10, 68, -10, softLight);
+            setLightIfAir(level, 9, 68, -10, softLight);
         }
     }
 

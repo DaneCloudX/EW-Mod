@@ -39,6 +39,9 @@ public final class HumanoidRenderer
     private static final Identifier CASTER = texture("trial_caster");
     private static final Identifier SUPPORT = texture("trial_support");
     private static final Identifier ARCHER = texture("trial_archer");
+    private static final Identifier WARDEN = texture("trial_warden");
+    private static final Identifier STRIKER = texture("trial_striker");
+    private static final Identifier PATIENT = texture("trial_patient");
 
     public HumanoidRenderer(EntityRendererProvider.Context context) {
         super(context, new HumanoidModel(context.bakeLayer(HumanoidModel.LAYER_LOCATION)), 0.52F);
@@ -82,6 +85,10 @@ public final class HumanoidRenderer
         state.enraged = (state.flags & TrialHumanoid.FLAG_ENRAGED) != 0;
         state.mutated = (state.flags & TrialHumanoid.FLAG_MUTATED) != 0;
         state.casting = state.pose.isCast();
+        state.guarding = entity.isGuarding();
+        double yaw = Math.toRadians(entity.yBodyRot);
+        state.slideSide = entity.getDeltaMovement().x * Math.cos(yaw)
+                + entity.getDeltaMovement().z * Math.sin(yaw) < 0 ? -1F : 1F;
 
         if (kind == EnemyKind.M1_DISGUISED && state.pose == CombatPose.DISGUISED_STALK) {
             // 父类给的是夹在 ±75° 内的头角；伪装体要把「头死锁目标」放大到一眼可见。
@@ -97,7 +104,10 @@ public final class HumanoidRenderer
             case M2_HEAVY, M2_OPPORTUNIST -> RELC;
             case M4_CASTER, M4_OVERDRAFT -> CASTER;
             case M5_SUPPORT -> SUPPORT;
-            case M7_ARCHER -> ARCHER;
+            case M7_ARCHER, M7_EMPTY_STRING -> ARCHER;
+            case M13_WARDEN -> WARDEN;
+            case M3_STRIKER -> STRIKER;
+            case PASSIVE_PATIENT -> PATIENT;
             default -> RELC;
         };
     }

@@ -2,8 +2,12 @@ package com.ew.ew.trial;
 
 import java.util.*;
 import com.ew.ew.command.TrialDebug;
+import com.ew.ew.enemy.EnemyProfile;
+import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.net.RoomActionPayload;
 import com.ew.ew.player.*;
+import com.ew.ew.registry.EWEntities;
 import com.ew.ew.system.Tale;
 import com.ew.ew.system.MonsterSystem;
 import com.ew.ew.system.SpellCaster;
@@ -59,7 +63,7 @@ public final class Trials {
     private final TrialRun run;
     private final List<Mob> wave=new ArrayList<>();
     private final long seed;
-    /** S26.3：RELAY（R1）/ VAULT（R2）由它接管刷怪、装置交互与结算；其余房间为 null。 */
+    /** S26.3：RELAY（R1）/ VAULT（R2）/ S27 INFIRMARY（R3）由它接管；其余房间为 null。 */
     private RoomRuntime roomRuntime;
     private int ticks;
     private int doorReady;
@@ -231,6 +235,7 @@ public final class Trials {
         if(RoomPlan.usesDevices(RoomPlan.forSite(run.site()))){
             var spec=new RoomPlan.Spec(run.site(),seed);
             roomRuntime=RoomRuntime.create(arena,spec,player);
+            roomRuntime.setActProgress01(roomProgress01());
             com.ew.ew.trial.room.RoomBuilder.buildRoom(arena,spec,roomRuntime.devices().views());
             roomRuntime.spawnWave();
             roomRuntime.sendSnapshot(player);
@@ -243,18 +248,45 @@ public final class Trials {
         var spawns=RoomPlan.legacySpawnPoints(run.site());
         switch(run.site()){
             case ENTRY -> {
-                add(EntityType.HUSK,spawns.get(0),20,"沙影");
-                add(player.getRandom().nextBoolean()?EntityType.SPIDER:EntityType.HUSK,spawns.get(1),16,"游荡者");
+                // S27：ENTRY 彻底告别原版僵尸 / 蜘蛛，改为 2 只试手人形原型（M13 + M2）。
+                // 当前进度 0.0 走同一套渐进曲线：前 20% 房间 0% 混淆保护，必为原版教学样本。
+                List<EnemyKind> base=List.of(EnemyKind.M13_WARDEN,EnemyKind.M2_HEAVY);
+                List<EnemyKind> resolved=EnemyProfile.applyVariantCurve(
+                    base,roomProgress01(),seed);
+                for(int i=0;i<spawns.size() && i<resolved.size();i++)
+                    addHumanoid(resolved.get(i),spawns.get(i));
             }
             case INFIRMARY -> {
-                add(EntityType.HUSK,spawns.get(0),18+bonus,"残损沙影");
-                add(EntityType.HUSK,spawns.get(1),18+bonus,"残损沙影");
+                // S27 起由 RoomRuntime 的 R3_SILENT_WARD 接管，不会走到这里。
             }
             case NEST -> {for(var at:spawns)add(EntityType.SPIDER,at,14+bonus,"潜伏者");}
             case CORE -> add(EntityType.RAVAGER,spawns.get(0),70,"首领 · 回响巨兽");
             case RELAY, VAULT -> { /* RoomRuntime 已接管，不会走到这里 */ }
         }
         status();
+    }
+    /** S27：房间进度按 0..1 线性映射（ENTRY=0，CORE=1），供变体曲线使用。 */
+    private double roomProgress01(){
+        return Math.max(0.0D,Math.min(1.0D,
+            (run.room()-1)/(double)(TrialRun.LAST-1)));
+    }
+    /** S27：正式试炼 ENTRY 使用与 RoomRuntime 同一种 ew:trial_humanoid 实体。 */
+    private void addHumanoid(EnemyKind kind,RoomPlan.Point at){
+        TrialHumanoid mob=EWEntities.TRIAL_HUMANOID.get().create(arena,EntitySpawnReason.EVENT);
+        if(mob==null){run.fail();return;}
+        mob.setKind(kind);
+        mob.setHealth(mob.getMaxHealth());
+        double dx=player.getX()-at.x(),dz=player.getZ()-at.z();
+        float yaw=Math.abs(dx)+Math.abs(dz)<1.0E-6D?0.0F:
+            (float)(Math.toDegrees(Math.atan2(dz,dx))-90.0D);
+        mob.snapTo(at.x(),at.y(),at.z(),yaw,0.0F);
+        mob.setCustomName(Component.translatable("entity.ew.trial_humanoid."+kind.id()));
+        mob.setCustomNameVisible(true);
+        mob.addTag("ew_trial");
+        mob.setPersistenceRequired();
+        if(!arena.addFreshEntity(mob)){run.fail();return;}
+        wave.add(mob);
+        if(!player.isCreative()) mob.setTarget(player);
     }
     private void add(EntityType<? extends Mob> type,RoomPlan.Point at,int hp,String name){
         var mob=type.create(arena,EntitySpawnReason.EVENT);
@@ -287,6 +319,10 @@ public final class Trials {
                 if(v.type()==com.ew.ew.trial.room.RoomDevices.DeviceType.R1_OBSERVATION
                     && v.state()==com.ew.ew.trial.room.RoomDevices.DeviceState.DISABLED) done++;
             return "读完两处观测装置（"+done+"/2）或清场";
+        }
+        if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R3_SILENT_WARD){
+            return "收集三份模拟记录（"+roomRuntime.devices().collectedRecordCount()
+                +"/3）或清场 · 被动人形非敌对";
         }
         return "击败全部敌人 · 供能阵列四态影响敌方回蓝";
     }
@@ -400,6 +436,10 @@ public final class Trials {
                     && v.state()==com.ew.ew.trial.room.RoomDevices.DeviceState.DISABLED) done++;
             return head+"  观测 "+done+"/2  敌人 "+roomRuntime.wave().size()+"  剩余 "+((18000-ticks)/20)+" 秒";
         }
+        if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R3_SILENT_WARD){
+            return head+"  记录 "+roomRuntime.devices().collectedRecordCount()
+                +"/3  敌人 "+roomRuntime.wave().size()+"  剩余 "+((18000-ticks)/20)+" 秒";
+        }
         return head+"  敌人 "+roomRuntime.wave().size()+"  剩余 "+((18000-ticks)/20)+" 秒";
     }
     @SubscribeEvent public static void tick(ServerTickEvent.Post e){
@@ -409,6 +449,15 @@ public final class Trials {
     @SubscribeEvent public static void damage(LivingDamageEvent.Pre e){
         if(e.getEntity() instanceof ServerPlayer hurt) TrialDebug.debugOnPlayerDamaged(hurt);
         var t=current;
+        // S27：LivingDamageEvent.Pre 先于伤害落实转发误伤被动人形；RoomRuntime 内部另有
+        // TrialHumanoid 的即时回调 + 40 tick 冷却，两路通知也只结算一次有限惩罚。
+        if(e.getEntity() instanceof TrialHumanoid patient
+            && patient.getKind()==EnemyKind.PASSIVE_PATIENT
+            && e.getSource().getEntity() instanceof ServerPlayer attacker){
+            TrialDebug.debugOnPassiveHarmed(attacker,patient);
+            if(t!=null && t.roomRuntime!=null && patient.level()==t.arena)
+                t.roomRuntime.onPassiveHarmed(attacker,patient);
+        }
         if(t==null || e.getEntity().level()!=t.arena) return;
         if(e.getEntity()==t.player){
             e.setNewDamage(e.getNewDamage()*t.run.incoming());

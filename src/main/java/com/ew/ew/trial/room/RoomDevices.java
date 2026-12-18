@@ -38,7 +38,9 @@ public final class RoomDevices {
     public enum DeviceType {
         R1_OBSERVATION,
         R2_POWER_ARRAY,
-        M12_TERMINAL
+        M12_TERMINAL,
+        /** S27：R3 的模拟记录终端（3 台，永久可达，不占 M12 名额）。 */
+        R3_RECORD_TERMINAL
     }
 
     public enum DeviceState {
@@ -52,7 +54,11 @@ public final class RoomDevices {
         TERMINAL_IDLE,
         TERMINAL_ARMED,
         TERMINAL_TRIGGERED,
-        TERMINAL_USED
+        TERMINAL_USED,
+        /** S27：记录终端的初始可收集态。 */
+        RECORD_UNREAD,
+        /** S27：记录已收集（幂等，重复右键不计数）。 */
+        RECORD_COLLECTED
     }
 
     public enum Action {
@@ -110,6 +116,8 @@ public final class RoomDevices {
     public static final double CHANNEL_START_RANGE = 3.8D;
     /** 读条维持的最大距离；超过立即打断。 */
     public static final double CHANNEL_KEEP_RANGE = 4.0D;
+    /** S27：右键模拟记录终端的最大距离（3.8 格内立即收集）。 */
+    public static final double RECORD_INTERACT_RANGE = 3.8D;
 
     /** R2 有限转移储能上限。 */
     public static final double RESERVE_MAX = 120.0D;
@@ -271,6 +279,7 @@ public final class RoomDevices {
         return switch (spec.kind()) {
             case R1_OBSERVATION -> r1(RoomPlan.r1TerminalIsMimic(spec.seed()));
             case R2_POWER -> r2(RoomPlan.r2WestTerminalIsMimic(spec.seed()));
+            case R3_SILENT_WARD -> r3(RoomPlan.r3TerminalIsMimic(spec.seed()));
             case LEGACY -> new RoomDevices(List.of());
         };
     }
@@ -314,6 +323,27 @@ public final class RoomDevices {
         list.add(new Device(2, DeviceType.M12_TERMINAL, east.x(), east.y(), east.z(),
                 east.facingOrdinal(), !westTerminalMimic, DeviceState.TERMINAL_IDLE, 0, 0.0D,
                 !westTerminalMimic ? FLAG_ANOMALY_CUE : 0));
+        return new RoomDevices(list);
+    }
+
+    /**
+     * S27 R3 静默病房：id 0 / 1 / 2 为三份模拟记录（RECORD_UNREAD），
+     * id 3 为唯一 M12 终端（东翼，由 seed 决定真伪）。M12 永远不占记录名额。
+     *
+     * @param m12Mimic 单元测试可直接指定东翼 M12 是否拟态
+     */
+    public static RoomDevices r3(boolean m12Mimic) {
+        List<Device> list = new ArrayList<>(4);
+        for (int i = 0; i < RoomPlan.R3_RECORDS.size(); i++) {
+            RoomPlan.Anchor record = RoomPlan.R3_RECORDS.get(i);
+            list.add(new Device(i, DeviceType.R3_RECORD_TERMINAL, record.x(), record.y(),
+                    record.z(), record.facingOrdinal(), false, DeviceState.RECORD_UNREAD,
+                    0, 0.0D, 0));
+        }
+        RoomPlan.Anchor terminal = RoomPlan.R3_M12_TERMINAL;
+        list.add(new Device(3, DeviceType.M12_TERMINAL, terminal.x(), terminal.y(), terminal.z(),
+                terminal.facingOrdinal(), m12Mimic, DeviceState.TERMINAL_IDLE, 0, 0.0D,
+                m12Mimic ? FLAG_ANOMALY_CUE : 0));
         return new RoomDevices(list);
     }
 
@@ -376,6 +406,33 @@ public final class RoomDevices {
         return false;
     }
 
+    /** R3 已收集的模拟记录数；只统计 R3_RECORD_TERMINAL，M12 永远不占名额。 */
+    public int collectedRecordCount() {
+        int collected = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R3_RECORD_TERMINAL
+                    && d.state == DeviceState.RECORD_COLLECTED) {
+                collected++;
+            }
+        }
+        return collected;
+    }
+
+    /** R3 是否存在记录终端且三份全部收齐。没有记录终端的房间恒为 false。 */
+    public boolean allRecordsCollected() {
+        int total = 0;
+        int collected = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R3_RECORD_TERMINAL) {
+                total++;
+                if (d.state == DeviceState.RECORD_COLLECTED) {
+                    collected++;
+                }
+            }
+        }
+        return total > 0 && collected == total;
+    }
+
     /** 只测观察用：内部真伪，绝不进 view。 */
     boolean isMimic(int deviceId) {
         Device d = find(deviceId);
@@ -402,6 +459,7 @@ public final class RoomDevices {
             case R1_OBSERVATION -> useObservation(d, playerId, distance, now);
             case R2_POWER_ARRAY -> cyclePower(d, playerId, now);
             case M12_TERMINAL -> useTerminal(d, playerId, facingDot, now, events);
+            case R3_RECORD_TERMINAL -> useRecordTerminal(d, playerId, distance, now);
         }
         return events;
     }
@@ -489,6 +547,28 @@ public final class RoomDevices {
         d.targetEntityId = 0;
         d.stateStartTick = now;
         d.durationTicks = CHANNEL_TICKS;
+    }
+
+    // ---- R3 模拟记录终端
+
+    /**
+     * 3.8 格内右键首次收集；COLLECTED 后再右键是纯幂等 no-op，
+     * 不可能被重复计数，也不会被 M12 的真伪状态影响。
+     */
+    private void useRecordTerminal(Device d, int playerId, double distance, long now) {
+        if (d.type != DeviceType.R3_RECORD_TERMINAL
+                || d.state != DeviceState.RECORD_UNREAD) {
+            return;
+        }
+        if (!(distance >= 0.0D) || !Double.isFinite(distance)
+                || distance > RECORD_INTERACT_RANGE) {
+            return;
+        }
+        d.state = DeviceState.RECORD_COLLECTED;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.interactionTicks = 1;
+        d.durationTicks = 1;
     }
 
     // ---- R2 四态
@@ -630,6 +710,9 @@ public final class RoomDevices {
                 case R1_OBSERVATION -> tickObservation(d, now, input, events);
                 case R2_POWER_ARRAY -> tickPower(d, now, events);
                 case M12_TERMINAL -> tickTerminal(d, now, input, events);
+                case R3_RECORD_TERMINAL -> {
+                    // 记录只由玩家右键即时变更；没有读条、衰减或自动收集。
+                }
             }
         }
         if (shatterPending) {

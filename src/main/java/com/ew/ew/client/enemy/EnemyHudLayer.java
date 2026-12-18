@@ -141,7 +141,7 @@ public final class EnemyHudLayer implements GuiLayer {
             if (!(entity instanceof TrialHumanoid archer) || !archer.isAlive()) {
                 continue;
             }
-            if (archer.getKind() != EnemyKind.M7_ARCHER) {
+            if (archer.getKind() != EnemyKind.M7_ARCHER && archer.getKind() != EnemyKind.M7_EMPTY_STRING) {
                 continue;
             }
             if (archer.getLockTargetId() != player.getId()) {
@@ -320,12 +320,22 @@ public final class EnemyHudLayer implements GuiLayer {
             }
         }
 
-        Component title = mob.hasCustomName() ? mob.getCustomName()
+        boolean disguisedAsPatient = kind == EnemyKind.M1_DISGUISED
+                && (mob.getFlags() & TrialHumanoid.FLAG_ENRAGED) == 0;
+        Component title = kind == EnemyKind.M7_EMPTY_STRING
+                ? Component.translatable("entity.ew.trial_humanoid." + EnemyKind.M7_ARCHER.id())
+                : disguisedAsPatient
+                ? Component.translatable("entity.ew.trial_humanoid." + EnemyKind.PASSIVE_PATIENT.id())
+                : mob.hasCustomName() ? mob.getCustomName()
                 : Component.translatable("entity.ew.trial_humanoid." + kind.id());
         float hp = Math.max(0.0F, mob.getHealth());
         float maxHp = Math.max(1.0F, mob.getMaxHealth());
         float hpRatio = Mth.clamp(hp / maxHp, 0.0F, 1.0F);
-        String hpText = Math.round(hp) + "/" + Math.round(maxHp);
+        int shownMaxHp = (disguisedAsPatient && hp >= maxHp - 0.01F)
+                ? (int) Math.round(EnemyProfile.of(EnemyKind.PASSIVE_PATIENT).maxHealth())
+                : Math.round(maxHp);
+        int shownHp = (disguisedAsPatient && hp >= maxHp - 0.01F) ? shownMaxHp : Math.round(hp);
+        String hpText = shownHp + "/" + shownMaxHp;
 
         int sanityPct = hasSanity ? Math.round(Mth.clamp(mob.getSanityRatio(), 0.0F, 1.0F) * 100.0F) : 0;
         String sanityText = hasSanity ? ("理智 " + sanityPct + "%") : "理智 0% · 异化";
@@ -344,7 +354,7 @@ public final class EnemyHudLayer implements GuiLayer {
 
         int curY = y;
         // 第一行：怪物名（左） + 血量数字 / 护盾徽章（右）
-        g.text(font, title, x, curY, 0xFFEAE6F2, true);
+        g.text(font, title, x, curY, (kind.isPassive() || disguisedAsPatient) ? 0xFFB0D3D3 : 0xFFEAE6F2, true);
         int rightX = x + contentW;
         int hpW = font.width(hpText);
         g.text(font, hpText, rightX - hpW, curY, 0xFFE8B4B8, true);

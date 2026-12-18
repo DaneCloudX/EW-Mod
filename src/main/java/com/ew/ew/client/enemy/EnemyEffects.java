@@ -12,6 +12,7 @@ import com.ew.ew.enemy.Perception;
 import com.ew.ew.enemy.TrialHumanoid;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Axis;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -125,10 +126,11 @@ public final class EnemyEffects {
                 }
                 supports.add(humanoid);
             }
-            if (humanoid.getKind() == EnemyKind.M7_ARCHER
-                    && humanoid.getLockStage() != EnemyLock.Stage.IDLE
+            if ((humanoid.getKind() == EnemyKind.M7_ARCHER || humanoid.getKind() == EnemyKind.M7_EMPTY_STRING)
+                    && (feintAge(humanoid, partialTick) < 8F
+                    || (humanoid.getLockStage() != EnemyLock.Stage.IDLE
                     && humanoid.getLockStage() != EnemyLock.Stage.RECOVER
-                    && humanoid.getLockTargetId() > 0) {
+                    && humanoid.getLockTargetId() > 0))) {
                 if (archers == null) {
                     archers = new ArrayList<>();
                 }
@@ -193,7 +195,7 @@ public final class EnemyEffects {
         if (telegraphs != null) {
             VertexConsumer fillVc = buffers.getBuffer(RenderTypes.debugQuads());
             for (TrialHumanoid humanoid : telegraphs) {
-                drawTelegraphFill(fillVc, pose, camera.pos, humanoid, humanoid.getCombatPose());
+                drawTelegraphFill(fillVc, pose, camera.pos, humanoid, humanoid.getCombatPose(), partialTick);
             }
             buffers.endBatch(RenderTypes.debugQuads());
         }
@@ -202,7 +204,7 @@ public final class EnemyEffects {
         VertexConsumer lineVc = buffers.getBuffer(RenderTypes.dragonRays());
         if (telegraphs != null) {
             for (TrialHumanoid humanoid : telegraphs) {
-                drawTelegraphBorder(lineVc, pose, camera.pos, humanoid, humanoid.getCombatPose());
+                drawTelegraphBorder(lineVc, pose, camera.pos, humanoid, humanoid.getCombatPose(), partialTick);
             }
         }
         if (casters != null) {
@@ -221,6 +223,22 @@ public final class EnemyEffects {
         if (archers != null) {
             for (TrialHumanoid archer : archers) {
                 drawArcherSightBeam(lineVc, pose, camera.pos, level, archer, seconds, partialTick);
+                float age = feintAge(archer, partialTick);
+                if (age < 8F) {
+                    Vec3 pos = archer.getPosition(partialTick).subtract(camera.pos);
+                    pose.pushPose();
+                    pose.translate(pos.x, pos.y + archer.getEyeHeight() + 0.17, pos.z);
+                    pose.mulPose(Axis.YP.rotationDegrees(-Mth.rotLerp(partialTick, archer.yBodyRotO, archer.yBodyRot)));
+                    pose.translate(-0.23, 0, 0.63);
+                    pose.mulPose(Axis.XP.rotationDegrees(-90));
+                    double radius = 0.07 + 0.036 * age;
+                    for (int i = 0; i < 6; i++) {
+                        double a = i * Math.PI / 3 + age * 0.09;
+                        drawTriArc(lineVc, pose.last(), a, a + 0.79, radius, radius + 0.024,
+                                5, i % 2 == 0 ? 0xFFDC98 : 0xFFFFF3, 1F - age / 8F);
+                    }
+                    pose.popPose();
+                }
             }
         }
         // S26.2 低理智异常感知：玩家脚下扩散的淡紫扫描波 + 差异化异常真身残影（保留深度测试，不穿墙）。
@@ -242,6 +260,7 @@ public final class EnemyEffects {
                 }
                 float bodyYaw = Mth.rotLerp(partialTick, humanoid.yBodyRotO, humanoid.yBodyRot);
                 switch (humanoid.getKind()) {
+                    case M7_EMPTY_STRING -> drawEmptyPhantom(lineVc, pose, camera.pos, mobPos, bodyYaw, alpha);
                     case M4_OVERDRAFT -> drawOverdraftLeak(lineVc, pose, camera.pos, mobPos, alpha, seconds);
                     case M2_OPPORTUNIST -> drawOpportunistPhantom(lineVc, pose, camera.pos,
                             mobPos, bodyYaw, alpha, seconds);
@@ -253,7 +272,40 @@ public final class EnemyEffects {
         buffers.endBatch(RenderTypes.dragonRays());
     }
 
+    private static float feintAge(TrialHumanoid mob, float partial) {
+        int tick = mob.getLockFeintPulse();
+        return tick > 0 && mob.tickCount >= tick ? mob.tickCount - tick + partial : Float.MAX_VALUE;
+    }
+
+    private static void drawEmptyPhantom(VertexConsumer vc, PoseStack pose, Vec3 cam, Vec3 pos,
+                                         float yaw, float alpha) {
+        pose.pushPose();
+        pose.translate(pos.x - cam.x, pos.y - cam.y, pos.z - cam.z);
+        pose.mulPose(Axis.YP.rotationDegrees(-yaw));
+        pose.translate(0.63, 0, 0);
+        pose.mulPose(Axis.YP.rotationDegrees(-55));
+        pose.mulPose(Axis.XP.rotationDegrees(-90));
+        PoseStack.Pose m = pose.last();
+        int lilac = 0xDBB5FF;
+        drawTriSegment(vc,m,0,0.72,0,1.46,0.085,lilac,alpha * 0.62F);
+        for (int sign = -1; sign <= 1; sign += 2) {
+            drawTriSegment(vc,m,0,0.77,sign * 0.18,0.05,0.047,lilac,alpha);
+            double tip = 1.36 + sign * 0.54;
+            drawTriSegment(vc,m,0.48,tip,0.69,1.36,0.026,lilac,alpha);
+            drawTriSegment(vc,m,0.48,tip,0.25,1.36 + sign * 0.17,0.014,0xF3DEFF,alpha);
+        }
+        drawTriSegment(vc,m,-0.2,1.37,0.69,1.36,0.044,lilac,alpha);
+        drawTriSegment(vc,m,-0.2,1.37,0.13,1.47,0.035,lilac,alpha);
+        pose.translate(0,0,1.65);
+        drawTriRing(vc,pose.last(),0.17,0.035,lilac,alpha,16);
+        pose.popPose();
+    }
+
     private static boolean needsTelegraph(TrialHumanoid humanoid, CombatPose poseNow) {
+        if (humanoid.isGuarding() || poseNow == CombatPose.WARDEN_SLASH
+                || poseNow == CombatPose.STRIKER_SIDESTEP || poseNow == CombatPose.STRIKER_FLURRY) {
+            return true;
+        }
         if (poseNow == CombatPose.HEAVY_WINDUP) {
             return true;
         }
@@ -265,17 +317,91 @@ public final class EnemyEffects {
     }
 
     /** Pass 1：标准 Alpha 混合的干净地面危险填充（坐标参数与服务端 EnemyBrain.inSector / inLane 100% 一致）。 */
+    // EnemyGoals keeps the two hit angles private. Both passes share one projection.
+    private static void drawWardCue(VertexConsumer vc, PoseStack pose, TrialHumanoid mob,
+                                    CombatPose action, double yaw, float ageF, boolean edge) {
+        EnemyProfile.Entry p = EnemyProfile.of(mob.getKind());
+        if (mob.isGuarding()) {
+            // 平滑展开（0..5t）→ 稳态脉冲（5..15t）→ 收拢消散（15..18t）；受击瞬间外扩闪白！
+            float unfold = (float) smooth(Mth.clamp(ageF / 5.0F, 0.0F, 1.0F));
+            float fold = 1.0F - (float) smooth(Mth.clamp((ageF - 15.0F) / 3.0F, 0.0F, 1.0F));
+            float open = Mth.clamp(unfold * fold, 0.02F, 1.0F);
+            float hitFlash = mob.hurtTime > 0 ? Mth.clamp(mob.hurtTime / 10.0F, 0.0F, 1.0F) : 0.0F;
+            double radius = (0.14D + 0.44D * open) + 0.12D * hitFlash;
+            double spin = ageF * 0.09D;
+
+            pose.mulPose(Axis.YP.rotation((float) -yaw));
+            pose.translate(-0.10D, 1.15D, 0.74D + 0.10D * open + 0.08D * hitFlash);
+            pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            pose.scale(0.86F, 1.0F, 1.0F);
+            PoseStack.Pose shieldMat = pose.last();
+
+            int fillRgb = hitFlash > 0.1F ? 0xE6FFFF : 0x73ECF3;
+            int rimRgb = hitFlash > 0.1F ? 0xFFFFFF : 0xCEFFFF;
+            if (edge) {
+                double sweep = 1.32D * open;
+                drawTriArc(vc, shieldMat, -sweep, sweep, radius - 0.032D, radius + 0.014D,
+                        24, rimRgb, (0.85F + 0.15F * hitFlash) * open);
+                drawTriArc(vc, shieldMat, Math.PI - sweep, Math.PI + sweep, radius - 0.032D, radius + 0.014D,
+                        24, 0x8CEAF7, 0.75F * open);
+                // 旋转内环与纵横能源骨架（展开完成后清晰浮现）
+                double innerR = radius * 0.62D;
+                for (int i = 0; i < 3; i++) {
+                    double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+                    drawTriArc(vc, shieldMat, a0, a0 + 1.15D * open, innerR - 0.018D, innerR + 0.018D,
+                            8, 0xA8F7FF, 0.68F * open);
+                }
+                drawTriSegment(vc, shieldMat, -radius * 0.78D, 0.0D, radius * 0.78D, 0.0D,
+                        0.014D, rimRgb, 0.50F * open);
+                drawTriSegment(vc, shieldMat, 0.0D, -radius * 0.78D, 0.0D, radius * 0.78D,
+                        0.014D, rimRgb, 0.50F * open);
+                // 受击格挡瞬间：外圈白色冲击波纹
+                if (hitFlash > 0.05F) {
+                    double shockR = radius + (1.0D - hitFlash) * 0.34D;
+                    drawTriRing(vc, shieldMat, shockR, 0.028D, 0xFFFFFF, hitFlash * 0.90F, 28);
+                }
+            } else {
+                float fillA = (0.17F + 0.22F * hitFlash) * open;
+                for (int i = 0; i < 24; i++) {
+                    double a = i * (Math.PI * 2.0D / 24.0D);
+                    double b = a + (Math.PI * 2.0D / 24.0D);
+                    debugQuad(vc, shieldMat, 0, 0,
+                            radius * Math.sin(a), radius * Math.cos(a),
+                            radius * Math.sin(b), radius * Math.cos(b),
+                            0, 0, fillRgb, fillA);
+                }
+            }
+            return;
+        }
+        PoseStack.Pose mat = pose.last();
+        float progress = Mth.clamp(ageF / (float) Math.max(1, p.windupTicks()), 0F, 1F);
+        if (action == CombatPose.STRIKER_SIDESTEP) {
+            if (edge) borderLane(vc,mat,yaw,0.18,p.reach(),0.48,progress,0xFFBB92,0.86F);
+            else fillLane(vc,mat,yaw,0.18,p.reach(),0.48,progress,0xFF644D,0.15F,0.34F);
+            return;
+        }
+        boolean flurry = action == CombatPose.STRIKER_FLURRY;
+        if (flurry) progress = Math.min(1F, (ageF > 4F ? ageF - 4F : ageF) / 4F);
+        double angle = Math.toRadians(65);
+        if (edge) borderSector(vc,mat,yaw,p.reach(),angle,progress,0xFFE4AC,0.9F);
+        else fillSector(vc,mat,yaw,p.reach(),angle,progress,0xFF864A,0.17F,0.36F);
+    }
+
     private static void drawTelegraphFill(VertexConsumer vc, PoseStack pose, Vec3 cam,
-                                          TrialHumanoid humanoid, CombatPose poseNow) {
+                                          TrialHumanoid humanoid, CombatPose poseNow, float partialTick) {
         EnemyProfile.Entry profile = EnemyProfile.of(humanoid.getKind());
         int age = Math.max(0, humanoid.tickCount - humanoid.getPoseStartTick());
-        double yawRad = Math.toRadians(humanoid.yBodyRot);
+        float ageF = age + partialTick;
+        Vec3 pos = humanoid.getPosition(partialTick);
+        double yawRad = Math.toRadians(Mth.rotLerp(partialTick, humanoid.yBodyRotO, humanoid.yBodyRot));
 
         pose.pushPose();
-        pose.translate(humanoid.getX() - cam.x, humanoid.getY() - cam.y + 0.04D, humanoid.getZ() - cam.z);
+        pose.translate(pos.x - cam.x, pos.y - cam.y + 0.04D, pos.z - cam.z);
         PoseStack.Pose mat = pose.last();
 
-        if (poseNow == CombatPose.HEAVY_WINDUP) {
+        if (humanoid.getKind() == EnemyKind.M13_WARDEN || humanoid.getKind() == EnemyKind.M3_STRIKER) {
+            drawWardCue(vc, pose, humanoid, poseNow, yawRad, ageF, false);
+        } else if (poseNow == CombatPose.HEAVY_WINDUP) {
             float p = Mth.clamp(age / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(55.0D), p, 0xFF9F2E, 0.22F, 0.42F);
         } else if (poseNow == CombatPose.OPPORTUNIST_SWEEP) {
@@ -294,16 +420,20 @@ public final class EnemyEffects {
 
     /** Pass 2：高对比度发光边界线与前沿进度线（抬高 +0.015 防止和底面 Z-fighting）。 */
     private static void drawTelegraphBorder(VertexConsumer vc, PoseStack pose, Vec3 cam,
-                                            TrialHumanoid humanoid, CombatPose poseNow) {
+                                            TrialHumanoid humanoid, CombatPose poseNow, float partialTick) {
         EnemyProfile.Entry profile = EnemyProfile.of(humanoid.getKind());
         int age = Math.max(0, humanoid.tickCount - humanoid.getPoseStartTick());
-        double yawRad = Math.toRadians(humanoid.yBodyRot);
+        float ageF = age + partialTick;
+        Vec3 pos = humanoid.getPosition(partialTick);
+        double yawRad = Math.toRadians(Mth.rotLerp(partialTick, humanoid.yBodyRotO, humanoid.yBodyRot));
 
         pose.pushPose();
-        pose.translate(humanoid.getX() - cam.x, humanoid.getY() - cam.y + 0.055D, humanoid.getZ() - cam.z);
+        pose.translate(pos.x - cam.x, pos.y - cam.y + 0.055D, pos.z - cam.z);
         PoseStack.Pose mat = pose.last();
 
-        if (poseNow == CombatPose.HEAVY_WINDUP) {
+        if (humanoid.getKind() == EnemyKind.M13_WARDEN || humanoid.getKind() == EnemyKind.M3_STRIKER) {
+            drawWardCue(vc, pose, humanoid, poseNow, yawRad, ageF, true);
+        } else if (poseNow == CombatPose.HEAVY_WINDUP) {
             float p = Mth.clamp(age / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(55.0D), p, 0xFFD97D, 0.90F);
         } else if (poseNow == CombatPose.OPPORTUNIST_SWEEP) {

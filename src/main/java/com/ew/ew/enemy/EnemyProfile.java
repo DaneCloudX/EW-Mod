@@ -1,6 +1,8 @@
 package com.ew.ew.enemy;
 
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -27,7 +29,15 @@ public final class EnemyProfile {
         /** 圣典辅策体：双光丝（金白护盾 / 青蓝回蓝）。 */
         M5_SUPPORT("m5_support", true),
         /** Relc 观测长弓手：纯精神力 0 的物理长弓。 */
-        M7_ARCHER("m7_archer", true);
+        M7_ARCHER("m7_archer", true),
+        /** S27 长剑监察体：正面举剑格挡，绕背 / 收招期才有完整输出窗口。 */
+        M13_WARDEN("m13_warden", true),
+        /** S27 Relc 速袭试验体：0 MP 人造人，侧滑切入后二连短斩。 */
+        M3_STRIKER("m3_striker", true),
+        /** S27 投机者壳·空弦：M7 的假锁 / 真锁混淆变体，0 MP 人造人。 */
+        M7_EMPTY_STRING("m7_empty_string", true),
+        /** S27 静默病患：非敌对、绝不主动索敌，误伤由房间结算有限惩罚。 */
+        PASSIVE_PATIENT("passive_patient", true);
 
         private final String id;
         private final boolean implemented;
@@ -52,6 +62,17 @@ public final class EnemyProfile {
 
         public boolean isRelcAutomaton() {
             return this == M2_HEAVY || this == M2_OPPORTUNIST;
+        }
+
+        /** 世界观里的 0 MP 人造人；M3 纤瘦，不参与 M2 专属的 1.22x 体型放大。 */
+        public boolean isZeroManaAutomaton() {
+            return this == M2_HEAVY || this == M2_OPPORTUNIST || this == M3_STRIKER
+                    || this == M7_ARCHER || this == M7_EMPTY_STRING;
+        }
+
+        /** 非敌对被动人形：不计入敌对存活数，也不主动索敌。 */
+        public boolean isPassive() {
+            return this == PASSIVE_PATIENT;
         }
 
         public boolean isFeral() {
@@ -88,7 +109,19 @@ public final class EnemyProfile {
         /** 圣典辅策体：左手托书、右手引光丝，躯干微仰。 */
         SUPPORT_CHANT,
         /** 观测长弓手：身体后倾、双臂拉弓。 */
-        ARCHER_AIM;
+        ARCHER_AIM,
+        /** 长剑监察体：举剑护住正面。 */
+        WARDEN_GUARD,
+        /** 长剑监察体：10t 长剑斩前摇。 */
+        WARDEN_SLASH,
+        /** 速袭试验体：机械侧滑切入。 */
+        STRIKER_SIDESTEP,
+        /** 速袭试验体：快速二连短斩。 */
+        STRIKER_FLURRY,
+        /** 空弦：直立拉弓，比真实 M7 的后倾瞄准多 10% 破绽。 */
+        ARCHER_AIM_UPRIGHT,
+        /** 静默病患：偶发缓慢踱步 / 静止看人的非敌对姿态。 */
+        PATIENT_IDLE;
 
         public static CombatPose byName(String raw) {
             if (raw != null) {
@@ -180,6 +213,18 @@ public final class EnemyProfile {
         // 不可施法、不可透支、不可被回蓝光丝影响。物理长弓伤害 10.0、射程 22 格。
         put(new Entry(EnemyKind.M7_ARCHER, 28.0D, 0.27D, 10.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
                 15, 24, 2.0D, 0.0D, 0.0D, 22.0D, 0.0D));
+        // S27 长剑监察体：36 HP / 0.24 移速 / 5.5 伤害 / 10t 前摇 / 20t 冷却 / 2.9 格剑长 / 2.55 格出剑触发（保证出招时目标在扇形内）。
+        put(new Entry(EnemyKind.M13_WARDEN, 36.0D, 0.24D, 5.5D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                10, 20, 2.9D, 2.55D, 0.0D, 0.0D, 0.0D));
+        // S27 Relc 速袭试验体：26 HP / 0.33 移速 / 4.5 伤害 / 12t 侧滑前摇 / 15t 喘息 / 2.65 格 / 3.6 格触发。
+        put(new Entry(EnemyKind.M3_STRIKER, 26.0D, 0.33D, 4.5D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                12, 15, 2.65D, 3.6D, 0.0D, 0.0D, 0.0D));
+        // S27 空弦：与 M7 同血量 / 移速 / 10.0 物理长弓伤害 / 22 格射程，0 MP 硬约束。
+        put(new Entry(EnemyKind.M7_EMPTY_STRING, 28.0D, 0.27D, 10.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                15, 24, 2.0D, 0.0D, 0.0D, 22.0D, 0.0D));
+        // S27 静默病患：24 HP / 0.14 慢步 / 0 伤害 / 0 攻击距离与触发距离，永远不主动出手。
+        put(new Entry(EnemyKind.PASSIVE_PATIENT, 24.0D, 0.14D, 0.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                20, 40, 0.0D, 0.0D, 0.0D, 0.0D, 0.0D));
     }
 
     private static void put(Entry entry) {
@@ -194,9 +239,139 @@ public final class EnemyProfile {
         return entry;
     }
 
-    /** 调试命令 / 英文补全用的六个可刷 id。 */
-    public static java.util.List<String> playableIds() {
-        java.util.List<String> ids = new java.util.ArrayList<>();
+    /**
+     * S27 渐进混淆曲线：试炼前 20% 房间绝不出现混淆变体；随后按房间进度
+     * 在 5% / 10% / 18% 之间抬升。纯函数，NaN 一律按 0% 保护。
+     */
+    public static double variantChance(double actProgress01) {
+        if (Double.isNaN(actProgress01) || actProgress01 < 0.20D) {
+            return 0.0D;
+        }
+        if (actProgress01 < 0.40D) {
+            return 0.05D;
+        }
+        if (actProgress01 < 0.70D) {
+            return 0.10D;
+        }
+        return 0.18D;
+    }
+
+    /**
+     * 原型 → 同族混淆变体。没有变体的原型（含本来就是变体的种类）返回自身。
+     */
+    public static EnemyKind variantOf(EnemyKind prototype) {
+        if (prototype == null) {
+            return null;
+        }
+        return switch (prototype) {
+            case M1_FERAL -> EnemyKind.M1_DISGUISED;
+            case M2_HEAVY -> EnemyKind.M2_OPPORTUNIST;
+            case M4_CASTER -> EnemyKind.M4_OVERDRAFT;
+            case M7_ARCHER -> EnemyKind.M7_EMPTY_STRING;
+            default -> prototype;
+        };
+    }
+
+    /**
+     * 按 {@link #variantChance(double)} 从基础刷怪表里选混淆变体。
+     *
+     * <p>约束：
+     * <ul>
+     *   <li>{@code actProgress01 < 0.70} 时每房最多替换 1 只；</li>
+     *   <li>同一原型在房内数量 &gt;= 2 时至少留 1 只原版教学样本；</li>
+     *   <li>同一原型只有 1 只时，只有 {@code actProgress01 >= 0.40} 才允许替换；</li>
+     *   <li>用 SplitMix64（seed 驱动）选点，同 seed / 同输入 / 同进度必得同结果。</li>
+     * </ul>
+     *
+     * @return 新的不可变列表；不修改调用方传入的 baseKinds
+     */
+    public static List<EnemyKind> applyVariantCurve(List<EnemyKind> baseKinds,
+                                                    double actProgress01, long seed) {
+        if (baseKinds == null || baseKinds.isEmpty()) {
+            return List.of();
+        }
+        double chance = variantChance(actProgress01);
+        List<EnemyKind> result = new ArrayList<>(baseKinds.size());
+        if (chance <= 0.0D) {
+            for (EnemyKind kind : baseKinds) {
+                result.add(kind);
+            }
+            return List.copyOf(result);
+        }
+
+        int[] totals = new int[EnemyKind.values().length];
+        for (EnemyKind kind : baseKinds) {
+            if (kind != null) {
+                totals[kind.ordinal()]++;
+            }
+        }
+
+        int[] replaced = new int[totals.length];
+        int replacedRoomTotal = 0;
+        boolean early = actProgress01 < 0.70D;
+        boolean singletonAllowed = actProgress01 >= 0.40D;
+        SplitMix64 random = new SplitMix64(seed);
+        for (EnemyKind kind : baseKinds) {
+            if (kind == null) {
+                result.add(null);
+                continue;
+            }
+            EnemyKind variant = variantOf(kind);
+            if (variant == kind) {
+                result.add(kind);
+                continue;
+            }
+            int count = totals[kind.ordinal()];
+            if (count <= 1 && !singletonAllowed) {
+                result.add(kind);
+                continue;
+            }
+            // 同原型 >= 2 时至少保留一只。count==1 时不受这条保护。
+            if (count > 1 && replaced[kind.ordinal()] >= count - 1) {
+                result.add(kind);
+                continue;
+            }
+            if (early && replacedRoomTotal >= 1) {
+                result.add(kind);
+                continue;
+            }
+            if (random.nextDouble() < chance) {
+                result.add(variant);
+                replaced[kind.ordinal()]++;
+                replacedRoomTotal++;
+            } else {
+                result.add(kind);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    /**
+     * 固定、跨平台稳定的 SplitMix64。只用于变体抽签，不能改成 Random / hashCode。
+     */
+    private static final class SplitMix64 {
+        private long state;
+
+        SplitMix64(long seed) {
+            this.state = seed;
+        }
+
+        long nextLong() {
+            long z = (this.state += 0x9E3779B97F4A7C15L);
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+            return z ^ (z >>> 31);
+        }
+
+        /** 53 位精度的 [0,1) 均匀数。 */
+        double nextDouble() {
+            return (nextLong() >>> 11) * 0x1.0P-53;
+        }
+    }
+
+    /** 调试命令 / 英文补全用的全部已实装 id（S27 起为 12 种）。 */
+    public static List<String> playableIds() {
+        List<String> ids = new ArrayList<>();
         for (EnemyKind kind : EnemyKind.values()) {
             if (kind.implemented()) {
                 ids.add(kind.id());

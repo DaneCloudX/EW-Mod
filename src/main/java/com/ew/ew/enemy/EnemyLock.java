@@ -21,8 +21,8 @@ package com.ew.ew.enemy;
  * 不再受遮挡影响，但**出手那一 tick 会再校验一次视线**：若被掩体挡住，
  * {@link Shot#blocked()} 为 {@code true}，调用方只能空放 / 射向掩体，绝不允许穿墙或追踪。
  *
- * <p>{@link LockConfig#emptyStringVariant()} 是给 S26.3「空弦」混淆变体预留的**行为配置位**：
- * 本轮只保存该位，不实现任何空弦行为（默认 {@code false}）。
+ * <p>{@link LockConfig#emptyStringVariant()} 在 S27 正式启用：默认 {@code false} 保持真 M7 的
+ * 5/18/6/24 节奏不变；启用后进入「首轮假锁 → 空弦干响 → 10t 停顿 → 二段快真锁 → 恢复 → 复位」。
  */
 public final class EnemyLock {
 
@@ -36,7 +36,7 @@ public final class EnemyLock {
     }
 
     /**
-     * 行为参数（为后续「空弦」变体预留）。
+     * 行为参数。{@code emptyStringVariant=true} 时在默认参数上派生空弦节奏。
      *
      * @param detectTicks         发现耗时（默认 6 tick）
      * @param lockingTicks        锁定耗时（默认 24 tick）
@@ -45,7 +45,7 @@ public final class EnemyLock {
      * @param range               最大射程（默认 22 格）
      * @param retreatDistance     近身撤离阈值（默认 6.5 格）
      * @param coverDecayPerTick   丢失视线时每 tick 的进度衰减（默认 2）
-     * @param emptyStringVariant  S26.3「空弦」变体预留位；本轮不读取、不产生行为
+     * @param emptyStringVariant  S27 起正式读取：首轮假锁 → 二段快真锁；默认 false
      */
     public record LockConfig(
             int detectTicks,
@@ -71,7 +71,7 @@ public final class EnemyLock {
             return new LockConfig(5, 18, 6, 24, 22.0D, 6.5D, 2, false);
         }
 
-        /** 只改预留位，其余参数不动（本轮没有调用方）。 */
+        /** 只改空弦变体位，其余参数不动。 */
         public LockConfig withEmptyStringVariant(boolean enabled) {
             return new LockConfig(detectTicks, lockingTicks, confirmedTicks, recoverTicks,
                     range, retreatDistance, coverDecayPerTick, enabled);
@@ -86,8 +86,18 @@ public final class EnemyLock {
      * @param dirY      同上
      * @param dirZ      同上
      * @param blocked   出手瞬间再校验：{@code true} = 视线被掩体挡住，只能空放、不得穿墙
+     * @param feint     S27 空弦首轮假锁：{@code true} = 空弦干响，调用方绝不生成伤害箭矢。
+     *                  保留 5 参构造兼容 S26 测试 / 调用方，默认 {@code false}
      */
-    public record Shot(int targetId, double dirX, double dirY, double dirZ, boolean blocked) {
+    public record Shot(int targetId, double dirX, double dirY, double dirZ,
+                       boolean blocked, boolean feint) {
+        public Shot(int targetId, double dirX, double dirY, double dirZ, boolean blocked) {
+            this(targetId, dirX, dirY, dirZ, blocked, false);
+        }
+
+        public boolean isFeint() {
+            return feint;
+        }
     }
 
     public static final LockConfig DEFAULT_CONFIG = LockConfig.defaultConfig();
@@ -102,6 +112,21 @@ public final class EnemyLock {
     private double fixedDirZ;
     private boolean retreating;
     private Shot pendingShot;
+    /** 空弦变体：false = 首轮假锁；true = 假锁已结算，进入停顿 / 二段快真锁。 */
+    private boolean secondPhase;
+    /** 空弦变体：首轮假锁结束后的 10 tick 简短停顿（不推进 LOCKING 进度）。 */
+    private int pauseTicks;
+
+    /** 首轮假锁的 LOCKING 时长（默认 18 -> 14）。 */
+    private static final int FEINT_LOCKING_REDUCTION = 4;
+    /** 假响后瞬补实箭的紧绷追瞄时长（默认 18 -> 5 tick = 0.25s，不再重新慢读二轮锁定条）。 */
+    private static final int SECOND_LOCKING_REDUCTION = 13;
+    /** 首轮假锁 CONFIRMED 时长（默认 6 -> 5）。 */
+    private static final int EMPTY_STRING_CONFIRMED_REDUCTION = 1;
+    /** 假响后瞬补实箭 CONFIRMED 时长（默认 6 -> 4，总计干响后 9 tick = 0.45s 实箭落地，形成「哒—嘣」变拍）。 */
+    private static final int SECOND_CONFIRMED_REDUCTION = 2;
+    /** 取消冗长停顿：空弦干响后立即进入 5t 紧绷追瞄 → 4t 实箭补射。 */
+    public static final int FEINT_PAUSE_TICKS = 0;
 
     public EnemyLock() {
         this(DEFAULT_CONFIG);
@@ -128,6 +153,24 @@ public final class EnemyLock {
     /** 正在发现 / 锁定 / 确认（模型据此摆拉弓姿态）。 */
     public boolean isAiming() {
         return stage == Stage.DETECT || stage == Stage.LOCKING || stage == Stage.CONFIRMED;
+    }
+
+    /**
+     * 当前是否处于首轮假锁（DETECT / 14t LOCKING / 5t CONFIRMED）。
+     * 普通 M7（未启用空弦）与 IDLE / RECOVER 都返回 false。
+     */
+    public boolean isFeintRound() {
+        return config.emptyStringVariant() && !secondPhase && stage != Stage.IDLE
+                && stage != Stage.RECOVER;
+    }
+
+    /**
+     * 当前是否处于二段快真锁（含首轮假锁后的 10t 停顿以及 10t LOCKING / 5t CONFIRMED）。
+     * 真箭结算后进入 RECOVER 时返回 false；RECOVER 结束复位回首轮。
+     */
+    public boolean isSecondLock() {
+        return config.emptyStringVariant() && secondPhase
+                && (stage == Stage.LOCKING || stage == Stage.CONFIRMED);
     }
 
     public int targetId() {
@@ -161,7 +204,11 @@ public final class EnemyLock {
      */
     public float progress01() {
         return switch (stage) {
-            case LOCKING -> clamp01(ticks / (float) config.lockingTicks());
+            case LOCKING -> {
+                float raw = clamp01(ticks / (float) currentLockingTicks());
+                // 空弦干响后进入紧绷追瞄：保持 0.80..1.00 高位拉紧感，视觉上像「变拍连射」而非重新读条！
+                yield (config.emptyStringVariant() && secondPhase) ? (0.80F + 0.20F * raw) : raw;
+            }
             case CONFIRMED -> 1.0F;
             default -> 0.0F;
         };
@@ -169,6 +216,26 @@ public final class EnemyLock {
 
     /** 整条链路（DETECT+LOCKING+CONFIRMED）的归一化进度，主要给单测 / 调试读。 */
     public float overallProgress01() {
+        if (config.emptyStringVariant()) {
+            if (!secondPhase) {
+                int total = Math.max(1, config.detectTicks() + feintLockingTicks()
+                        + emptyStringConfirmedTicks());
+                int elapsed = switch (stage) {
+                    case DETECT -> ticks;
+                    case LOCKING -> config.detectTicks() + ticks;
+                    case CONFIRMED -> config.detectTicks() + feintLockingTicks() + ticks;
+                    default -> 0;
+                };
+                return clamp01(elapsed / (float) total);
+            }
+            int total = Math.max(1, secondLockingTicks() + emptyStringConfirmedTicks());
+            int elapsed = switch (stage) {
+                case LOCKING -> Math.max(0, ticks);
+                case CONFIRMED -> secondLockingTicks() + ticks;
+                default -> 0;
+            };
+            return clamp01(elapsed / (float) total);
+        }
         int detect = config.detectTicks();
         int locking = config.lockingTicks();
         int confirmed = config.confirmedTicks();
@@ -180,6 +247,36 @@ public final class EnemyLock {
             default -> 0;
         };
         return clamp01(elapsed / (float) total);
+    }
+
+    private int feintLockingTicks() {
+        return Math.max(1, config.lockingTicks() - FEINT_LOCKING_REDUCTION);
+    }
+
+    private int secondLockingTicks() {
+        return Math.max(1, config.lockingTicks() - SECOND_LOCKING_REDUCTION);
+    }
+
+    private int emptyStringConfirmedTicks() {
+        return Math.max(1, config.confirmedTicks() - EMPTY_STRING_CONFIRMED_REDUCTION);
+    }
+
+    /** 当前 LOCKING 阶段采用的长度：普通 M7 原样，空弦首轮 14 / 二段 10。 */
+    private int currentLockingTicks() {
+        if (!config.emptyStringVariant()) {
+            return config.lockingTicks();
+        }
+        return secondPhase ? secondLockingTicks() : feintLockingTicks();
+    }
+
+    /** 当前 CONFIRMED 阶段长度：普通 M7 原样（6），空弦首轮假响 5、瞬补实箭 4。 */
+    private int currentConfirmedTicks() {
+        if (!config.emptyStringVariant()) {
+            return config.confirmedTicks();
+        }
+        return secondPhase
+                ? Math.max(1, config.confirmedTicks() - SECOND_CONFIRMED_REDUCTION)
+                : emptyStringConfirmedTicks();
     }
 
     // ---------------------------------------------------------------- 状态
@@ -194,6 +291,8 @@ public final class EnemyLock {
         this.fixedDirZ = 0.0D;
         this.retreating = false;
         this.pendingShot = null;
+        this.secondPhase = false;
+        this.pauseTicks = 0;
     }
 
     /**
@@ -236,7 +335,14 @@ public final class EnemyLock {
         }
 
         switch (stage) {
-            case DETECT, LOCKING -> tickHunting(hasLineOfSight, isRetreating, aimX, aimY, aimZ);
+            case DETECT -> tickHunting(hasLineOfSight, isRetreating, aimX, aimY, aimZ);
+            case LOCKING -> {
+                if (config.emptyStringVariant() && secondPhase && pauseTicks > 0) {
+                    tickFeintPause(hasLineOfSight, isRetreating);
+                } else {
+                    tickHunting(hasLineOfSight, isRetreating, aimX, aimY, aimZ);
+                }
+            }
             case CONFIRMED -> tickConfirmed(hasLineOfSight, aimX, aimY, aimZ);
             case RECOVER -> {
                 ticks++;
@@ -252,6 +358,26 @@ public final class EnemyLock {
 
     private void resetKeepingRetreat() {
         reset();
+    }
+
+    /**
+     * 空弦首轮干响后的 10 tick 停顿。与 DETECT / LOCKING 一样：掩体失去视线会令仅剩的
+     * 锁定进度归零并退回 IDLE；玩家贴脸时冻结停顿计时，绝不 0 帧跳进真锁。
+     */
+    private void tickFeintPause(boolean hasLineOfSight, boolean isRetreating) {
+        if (!hasLineOfSight) {
+            reset();
+            this.retreating = isRetreating;
+            return;
+        }
+        if (isRetreating) {
+            return;
+        }
+        pauseTicks--;
+        if (pauseTicks <= 0) {
+            ticks = 0;
+            pauseTicks = 0;
+        }
     }
 
     private void tickHunting(boolean hasLineOfSight, boolean isRetreating,
@@ -275,7 +401,7 @@ public final class EnemyLock {
                 stage = Stage.LOCKING;
                 ticks = 0;
             }
-        } else if (ticks >= config.lockingTicks()) {
+        } else if (ticks >= currentLockingTicks()) {
             stage = Stage.CONFIRMED;
             ticks = 0;
             captureDirection(aimX, aimY, aimZ);
@@ -288,11 +414,20 @@ public final class EnemyLock {
             captureDirection(aimX, aimY, aimZ);
         }
         ticks++;
-        if (ticks >= config.confirmedTicks()) {
+        if (ticks >= currentConfirmedTicks()) {
             // 出手瞬间再校验一次视线：被掩体挡住 = blocked（只能空放 / 射向掩体，不穿墙不追踪）。
-            pendingShot = new Shot(targetId, fixedDirX, fixedDirY, fixedDirZ, !hasLineOfSight);
-            stage = Stage.RECOVER;
-            ticks = 0;
+            boolean feint = config.emptyStringVariant() && !secondPhase;
+            pendingShot = new Shot(targetId, fixedDirX, fixedDirY, fixedDirZ, !hasLineOfSight, feint);
+            if (feint) {
+                // 首轮只产出 feint=true 的干响，不生成箭矢；10t 停顿后走二段快真锁。
+                secondPhase = true;
+                stage = Stage.LOCKING;
+                ticks = 0;
+                pauseTicks = FEINT_PAUSE_TICKS;
+            } else {
+                stage = Stage.RECOVER;
+                ticks = 0;
+            }
         }
     }
 

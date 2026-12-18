@@ -29,7 +29,14 @@ public final class EnemyWeaponLayer extends RenderLayer<HumanoidState, HumanoidM
     @Override
     public void submit(PoseStack poseStack, SubmitNodeCollector collector, int lightCoords,
                        HumanoidState state, float yRot, float xRot) {
-        HumanoidArm arm = state.mainArm;
+        submitHand(poseStack, collector, lightCoords, state, state.mainArm);
+        if (state.kind == EnemyKind.M3_STRIKER) {
+            submitHand(poseStack, collector, lightCoords, state, state.mainArm.getOpposite());
+        }
+    }
+
+    private void submitHand(PoseStack poseStack, SubmitNodeCollector collector, int lightCoords,
+                            HumanoidState state, HumanoidArm arm) {
         ItemStack stack = arm == HumanoidArm.LEFT ? state.leftHandItemStack : state.rightHandItemStack;
         if (stack.isEmpty()) {
             return;
@@ -50,11 +57,22 @@ public final class EnemyWeaponLayer extends RenderLayer<HumanoidState, HumanoidM
             case M2_HEAVY, M2_OPPORTUNIST -> 1.5F;   // 巨剑感
             case M4_CASTER, M4_OVERDRAFT -> 1.18F;   // 法杖略大
             case M5_SUPPORT -> 1.28F;                // 发光圣典
-            case M7_ARCHER -> 1.12F;                 // Relc 长弓
+            case M7_ARCHER, M7_EMPTY_STRING -> 1.12F;
+            case M3_STRIKER -> 0.68F;
             case M1_DISGUISED -> 1.05F;
             default -> 1.0F;
         };
-        poseStack.scale(scale, scale, scale);
+        if (kind == EnemyKind.M3_STRIKER) {
+            if (state.pose == com.ew.ew.enemy.EnemyProfile.CombatPose.STRIKER_SIDESTEP) {
+                poseStack.mulPose(Axis.XP.rotationDegrees(180F));
+            }
+            poseStack.scale(0.54F, scale, scale);
+        } else {
+            if (kind == EnemyKind.M13_WARDEN && state.guarding) {
+                poseStack.mulPose(Axis.ZP.rotationDegrees(-62F * side));
+            }
+            poseStack.scale(scale, scale, scale);
+        }
 
         item.submit(poseStack, collector, lightCoords, OverlayTexture.NO_OVERLAY, state.outlineColor);
         poseStack.popPose();

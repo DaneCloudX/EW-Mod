@@ -39,11 +39,15 @@ public final class DeviceInteractionHud implements GuiLayer {
 
     private static long lastCheckmarkMillis;
     private static int lastDisabledCount;
+    private static int lastRecords = -1;
+    private static long recordFlashUntil;
 
     private DeviceInteractionHud() {
     }
 
     public static void clear() {
+        lastRecords = -1;
+        recordFlashUntil = 0;
         lastCheckmarkMillis = 0L;
         lastDisabledCount = 0;
     }
@@ -51,7 +55,7 @@ public final class DeviceInteractionHud implements GuiLayer {
     @Override
     public void render(GuiGraphicsExtractor g, DeltaTracker deltaTracker) {
         if (!EWClientConfig.HUD_ENABLED.get() || !ClientRoomStore.active()) {
-            lastDisabledCount = 0;
+            clear();
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -62,6 +66,7 @@ public final class DeviceInteractionHud implements GuiLayer {
 
         List<DeviceView> devices = ClientRoomStore.devices();
         if (devices.isEmpty()) {
+            clear();
             return;
         }
 
@@ -71,16 +76,33 @@ public final class DeviceInteractionHud implements GuiLayer {
         Font font = mc.font;
 
         // 1) 追踪 R1 观测装置刚完成关闭的那一瞬间（短暂闪 0.65 秒绿色对勾）
+        int records = 0;
+        int total = 0;
         int disabledNow = 0;
         DeviceView channeling = null;
         for (DeviceView d : devices) {
-            if (d.type() == DeviceType.R1_OBSERVATION) {
+            if (d.type() == DeviceType.R3_RECORD_TERMINAL) {
+                total++;
+                if (d.state() == DeviceState.RECORD_COLLECTED) records++;
+            } else if (d.type() == DeviceType.R1_OBSERVATION) {
                 if (d.state() == DeviceState.DISABLED) {
                     disabledNow++;
                 } else if (d.state() == DeviceState.CHANNELING && d.targetEntityId() == player.getId()) {
                     channeling = d;
                 }
             }
+        }
+        if (total > 0) {
+            long now = System.currentTimeMillis();
+            if (lastRecords >= 0 && records > lastRecords) recordFlashUntil = now + 650;
+            boolean flash = now < recordFlashUntil;
+            String count = (flash ? "✓ " : "◇ ") + records + "/" + total;
+            g.text(font, count, g.guiWidth() - font.width(count) - 9, 9,
+                    flash ? 0xFFFFFFFF : 0xDDB6E7ED, true);
+            lastRecords = records;
+        } else {
+            lastRecords = -1;
+            recordFlashUntil = 0;
         }
         if (disabledNow > lastDisabledCount) {
             lastCheckmarkMillis = System.currentTimeMillis();
@@ -122,6 +144,12 @@ public final class DeviceInteractionHud implements GuiLayer {
                     int col = aimed.state() == DeviceState.TERMINAL_ARMED ? 0xE6FFC24B : 0xE65CEBF5;
                     g.text(font, icon, cx - font.width(icon) / 2, cy + 22, col, true);
                 }
+            }
+            case R3_RECORD_TERMINAL -> {
+                if (aimed.state() == DeviceState.RECORD_UNREAD) {
+                    g.text(font, "◇", cx - font.width("◇") / 2, cy + 44, 0xE6B5F8FF, true);
+                }
+                // S27 最小兜底：记录终端的专属提示与特效由后续表现层统一精装。
             }
         }
     }
@@ -233,6 +261,7 @@ public final class DeviceInteractionHud implements GuiLayer {
             case R2_POWER_ARRAY -> d.state() != DeviceState.POWER_DESTROYED;
             case M12_TERMINAL -> d.state() == DeviceState.TERMINAL_IDLE
                     || d.state() == DeviceState.TERMINAL_ARMED;
+            case R3_RECORD_TERMINAL -> d.state() == DeviceState.RECORD_UNREAD;
         };
     }
 }

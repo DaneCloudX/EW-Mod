@@ -303,7 +303,8 @@ class EnemyVitalsBrainTest {
     void allKindsAndPosesArePresentWithProfiles() {
         List<String> ids = EnemyProfile.playableIds();
         assertEquals(List.of("m1_feral", "m1_disguised", "m2_heavy", "m2_opportunist",
-                "m4_caster", "m4_overdraft", "m5_support", "m7_archer"), ids);
+                "m4_caster", "m4_overdraft", "m5_support", "m7_archer",
+                "m13_warden", "m3_striker", "m7_empty_string", "passive_patient"), ids);
         for (String id : ids) {
             EnemyKind kind = EnemyKind.byId(id);
             assertNotNull(EnemyProfile.of(kind), "profile for " + id);
@@ -311,7 +312,9 @@ class EnemyVitalsBrainTest {
         }
         for (String pose : List.of("IDLE", "FERAL_CHARGE", "DISGUISED_STALK", "HEAVY_DRAG",
                 "HEAVY_WINDUP", "HEAVY_SLAM", "OPPORTUNIST_READY", "OPPORTUNIST_SWEEP",
-                "CAST_NORMAL", "CAST_OVERDRAFT")) {
+                "CAST_NORMAL", "CAST_OVERDRAFT", "SUPPORT_CHANT", "ARCHER_AIM",
+                "WARDEN_GUARD", "WARDEN_SLASH", "STRIKER_SIDESTEP", "STRIKER_FLURRY",
+                "ARCHER_AIM_UPRIGHT", "PATIENT_IDLE")) {
             assertNotNull(CombatPose.byName(pose));
             assertEquals(pose, CombatPose.byName(pose).name());
         }
