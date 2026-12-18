@@ -260,6 +260,46 @@ public final class EnemyVitals {
         mana = clamp(mana + delta, 0.0D, manaMax);
     }
 
+    /**
+     * S28 专用于断链反噬：直接向下抽干当前精神力，绝不通过 addMana / 透支公式。
+     *
+     * @param amount 期望扣除量；负数按 0 处理
+     * @return 实际被扣掉的 MP
+     */
+    public double drainMana(double amount) {
+        double wanted = Math.max(0.0D, amount);
+        if (Double.isNaN(wanted) || wanted <= 0.0D || mana <= 0.0D) {
+            return 0.0D;
+        }
+        double taken = wanted == Double.POSITIVE_INFINITY ? mana : Math.min(mana, wanted);
+        mana = Math.max(0.0D, mana - taken);
+        return taken;
+    }
+
+    /**
+     * S28 断链反噬：未异化且存在理智上限时扣理智。跌到 0 会标记 collapsed=true，
+     * 由调用方随后走 {@code mutateToFeralInPlace()}（绝不直接 setKind）。
+     *
+     * @return true = 本次把理智扣到 0，实体应立即执行原地异化
+     */
+    public boolean applyBacklashSanityLoss(double loss) {
+        if (collapsed || sanityMax <= 0.0D) {
+            return false;
+        }
+        double wanted = Math.max(0.0D, loss);
+        if (Double.isNaN(wanted)) {
+            return false;
+        }
+        sanity = wanted == Double.POSITIVE_INFINITY
+                ? 0.0D : Math.max(0.0D, sanity - wanted);
+        if (sanity <= 0.0D) {
+            sanity = 0.0D;
+            collapsed = true;
+            return true;
+        }
+        return false;
+    }
+
     /** 存档读回：直接恢复数值与「已经毁坏」标记。 */
     public void restore(double newMana, double newSanity, boolean alreadyMutated) {
         this.mana = clamp(newMana, 0.0D, manaMax);

@@ -2,10 +2,12 @@ package com.ew.ew.client.room;
 
 import com.ew.ew.client.HudKit;
 import com.ew.ew.config.EWClientConfig;
+import com.ew.ew.trial.RunEventState;
 import com.ew.ew.trial.room.RoomDevices;
 import com.ew.ew.trial.room.RoomDevices.DeviceState;
 import com.ew.ew.trial.room.RoomDevices.DeviceType;
 import com.ew.ew.trial.room.RoomDevices.DeviceView;
+import com.ew.ew.trial.room.RoomPlan;
 import com.ew.ew.trial.room.RoomRuntime;
 
 import net.minecraft.client.DeltaTracker;
@@ -13,6 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.AABB;
@@ -75,34 +78,53 @@ public final class DeviceInteractionHud implements GuiLayer {
         float partialTick = deltaTracker.getGameTimeDeltaPartialTick(false);
         Font font = mc.font;
 
-        // 1) 追踪 R1 观测装置刚完成关闭的那一瞬间（短暂闪 0.65 秒绿色对勾）
+        // 1) 追踪 R1 观测装置 / R3 记录 / R5 祷告祭坛的进度与完成瞬间
         int records = 0;
-        int total = 0;
+        int totalRecords = 0;
+        int altarsDisrupted = 0;
+        int totalAltars = 0;
         int disabledNow = 0;
         DeviceView channeling = null;
+        RunEventState.EventKind activeEvent = null;
         for (DeviceView d : devices) {
             if (d.type() == DeviceType.R3_RECORD_TERMINAL) {
-                total++;
+                totalRecords++;
                 if (d.state() == DeviceState.RECORD_COLLECTED) records++;
+            } else if (d.type() == DeviceType.R5_PRAYER_ALTAR) {
+                totalAltars++;
+                if (d.state() == DeviceState.DISABLED) {
+                    altarsDisrupted++;
+                    disabledNow++;
+                } else if (d.state() == DeviceState.CHANNELING && d.targetEntityId() == player.getId()) {
+                    channeling = d;
+                }
             } else if (d.type() == DeviceType.R1_OBSERVATION) {
                 if (d.state() == DeviceState.DISABLED) {
                     disabledNow++;
                 } else if (d.state() == DeviceState.CHANNELING && d.targetEntityId() == player.getId()) {
                     channeling = d;
                 }
+            } else if (d.type() == DeviceType.EVENT_OPTION && activeEvent == null) {
+                activeEvent = RunEventState.EventKind.byOrdinal(RoomDevices.decodeEventOrdinal(d.visualFlags()));
             }
         }
-        if (total > 0) {
+        int counterDone = totalAltars > 0 ? altarsDisrupted : records;
+        int counterTotal = totalAltars > 0 ? totalAltars : totalRecords;
+        if (counterTotal > 0) {
             long now = System.currentTimeMillis();
-            if (lastRecords >= 0 && records > lastRecords) recordFlashUntil = now + 650;
+            if (lastRecords >= 0 && counterDone > lastRecords) recordFlashUntil = now + 650;
             boolean flash = now < recordFlashUntil;
-            String count = (flash ? "✓ " : "◇ ") + records + "/" + total;
+            String prefix = totalAltars > 0 ? (flash ? "✓ 祷告中断 " : "◇ 祷告中断 ") : (flash ? "✓ " : "◇ ");
+            String count = prefix + counterDone + "/" + counterTotal;
             g.text(font, count, g.guiWidth() - font.width(count) - 9, 9,
                     flash ? 0xFFFFFFFF : 0xDDB6E7ED, true);
-            lastRecords = records;
+            lastRecords = counterDone;
         } else {
             lastRecords = -1;
             recordFlashUntil = 0;
+        }
+        if (ClientRoomStore.roomKind() == RoomPlan.RoomKind.EVENT_CHAMBER && activeEvent != null) {
+            renderEventHeader(g, font, cx, activeEvent);
         }
         if (disabledNow > lastDisabledCount) {
             lastCheckmarkMillis = System.currentTimeMillis();
@@ -147,11 +169,68 @@ public final class DeviceInteractionHud implements GuiLayer {
             }
             case R3_RECORD_TERMINAL -> {
                 if (aimed.state() == DeviceState.RECORD_UNREAD) {
-                    g.text(font, "◇", cx - font.width("◇") / 2, cy + 44, 0xE6B5F8FF, true);
+                    g.text(font, "◇", cx - font.width("◇") / 2, cy + 22, 0xE6B5F8FF, true);
                 }
-                // S27 最小兜底：记录终端的专属提示与特效由后续表现层统一精装。
             }
+            case R5_PRAYER_ALTAR -> {
+                if (aimed.state() == DeviceState.ACTIVE) {
+                    String tip = "◇ 右键中断祷告";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xF0D8EEFF, true);
+                } else if (aimed.state() == DeviceState.DISABLED) {
+                    String tip = "✓ 祷告已中断";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xAA89A4B8, true);
+                }
+            }
+            case R5_INNER_BASIN -> {
+                if (aimed.state() == DeviceState.BASIN_READY) {
+                    String tip = "◇ 清心补给 (+25 精神 / +12% 理智)";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xF07CF2E8, true);
+                } else {
+                    String tip = "已枯竭";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xAA8896A6, true);
+                }
+            }
+            case EVENT_OPTION -> renderEventOptionPrompt(g, font, cx, cy + 22, aimed);
         }
+    }
+
+    private static void renderEventHeader(GuiGraphicsExtractor g, Font font, int cx,
+                                          RunEventState.EventKind event) {
+        Component title = Component.translatable("ew.event." + event.id() + ".title");
+        Component prompt = Component.translatable("ew.event." + event.id() + ".prompt");
+        int w = Math.max(font.width(title) + 28, font.width(prompt) + 18);
+        int x = cx - w / 2;
+        int y = 10;
+        HudKit.panel(g, x, y, w, 24, 5);
+        g.text(font, title, cx - font.width(title) / 2, y + 2, 0xFF8CF2FF, true);
+        g.text(font, prompt, cx - font.width(prompt) / 2, y + 13, 0xFFDDE5EE, true);
+    }
+
+    private static void renderEventOptionPrompt(GuiGraphicsExtractor g, Font font, int cx, int y,
+                                                DeviceView d) {
+        RunEventState.EventKind event = RunEventState.EventKind.byOrdinal(
+                RoomDevices.decodeEventOrdinal(d.visualFlags()));
+        int idx = RoomDevices.decodeEventOptionIndex(d.visualFlags());
+        if (event == null) {
+            return;
+        }
+        Component line = Component.translatable("ew.event." + event.id() + ".opt" + idx);
+        String tag = switch (d.state()) {
+            case EVENT_AVAILABLE -> "[右键] 确认选择";
+            case EVENT_CHOSEN -> "✓ 已选择";
+            default -> "× 已锁定";
+        };
+        int tagCol = switch (d.state()) {
+            case EVENT_AVAILABLE -> 0xFF73ECF3;
+            case EVENT_CHOSEN -> 0xFFFFE699;
+            default -> 0xAA8896A6;
+        };
+        int w = Math.max(font.width(line), font.width(tag)) + 16;
+        int x = cx - w / 2;
+        HudKit.panel(g, x, y, w, 24, 4);
+        g.text(font, line, cx - font.width(line) / 2, y + 2,
+                d.state() == DeviceState.EVENT_LOCKED ? 0xAA94A0AD : 0xFFF2F6FA, true);
+        g.text(font, tag, cx - font.width(tag) / 2, y + 13, tagCol, true);
     }
 
     private static void renderChannelBar(GuiGraphicsExtractor g, Font font, int cx, int y,
@@ -262,6 +341,9 @@ public final class DeviceInteractionHud implements GuiLayer {
             case M12_TERMINAL -> d.state() == DeviceState.TERMINAL_IDLE
                     || d.state() == DeviceState.TERMINAL_ARMED;
             case R3_RECORD_TERMINAL -> d.state() == DeviceState.RECORD_UNREAD;
+            case R5_PRAYER_ALTAR -> d.state() == DeviceState.ACTIVE;
+            case R5_INNER_BASIN -> d.state() == DeviceState.BASIN_READY;
+            case EVENT_OPTION -> d.state() == DeviceState.EVENT_AVAILABLE;
         };
     }
 }

@@ -4,7 +4,9 @@ import com.ew.ew.EWMod;
 import com.ew.ew.enemy.EnemyProfile;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.enemy.TrialHumanoid;
+import com.ew.ew.player.PlayerStats;
 import com.ew.ew.registry.EWEntities;
+import com.ew.ew.trial.RunEventState;
 import com.ew.ew.trial.TrialRun;
 import com.ew.ew.trial.Trials;
 import com.ew.ew.trial.room.RoomBuilder;
@@ -58,6 +60,8 @@ public final class TrialDebug {
             Identifier.fromNamespaceAndPath(EWMod.MODID, "trial"));
     private static RoomRuntime debugRoom;
     private static UUID debugOwnerId;
+    /** S28：调试房之间保留的跨房事件状态；清场 / 显式 clear 才清理。 */
+    private static final RunEventState debugEventState = new RunEventState();
 
     private TrialDebug() {
     }
@@ -78,6 +82,12 @@ public final class TrialDebug {
                 .then(Commands.literal("pair6").executes(ctx ->
                         pair(ctx, EnemyKind.M7_ARCHER, EnemyKind.M7_EMPTY_STRING,
                                 "观测长弓手 + 空弦", 13.0D)))
+                .then(Commands.literal("pair7").executes(ctx ->
+                        pair(ctx, EnemyKind.M6_ERODER, EnemyKind.M6_HOLLOW,
+                                "蚀理信徒 + 虚刃狂信徒", 6.0D)))
+                .then(Commands.literal("pair8").executes(ctx ->
+                        pair(ctx, EnemyKind.M9_SUFFERER, EnemyKind.M4_OVERDRAFT,
+                                "受难者 + 透支施法体", 6.0D)))
                 .then(Commands.literal("ward").executes(ctx ->
                         pair(ctx, EnemyKind.PASSIVE_PATIENT, EnemyKind.M1_DISGUISED,
                                 "静默病患 + 伪装清醒体", 8.0D)))
@@ -109,14 +119,34 @@ public final class TrialDebug {
                         .then(Commands.argument("seed", LongArgumentType.longArg())
                                 .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R3_SILENT_WARD,
                                         LongArgumentType.getLong(ctx, "seed")))))
+                .then(Commands.literal("r5")
+                        .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R5_PRAYER_HALL))
+                        .then(Commands.argument("seed", LongArgumentType.longArg())
+                                .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.R5_PRAYER_HALL,
+                                        LongArgumentType.getLong(ctx, "seed")))))
                 .then(Commands.literal("clear").executes(TrialDebug::clearRoom));
+    }
+
+    /** S28：/ew debug event <overdraft|observe|last_cast|experiment> 进入事件房。 */
+    public static LiteralArgumentBuilder<CommandSourceStack> eventNode() {
+        return Commands.literal("event")
+                .then(Commands.argument("kind", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            for (RunEventState.EventKind kind : RunEventState.EventKind.values()) {
+                                builder.suggest(kind.id());
+                            }
+                            return builder.buildFuture();
+                        })
+                        .executes(TrialDebug::startEventRoom));
     }
 
     private static int startRoom(CommandContext<CommandSourceStack> ctx, RoomPlan.RoomKind kind)
             throws CommandSyntaxException {
-        long seed = kind == RoomPlan.RoomKind.R3_SILENT_WARD
-                ? RoomPlan.r3DebugSeed()
-                : ctx.getSource().getPlayerOrException().getRandom().nextLong();
+        long seed = switch (kind) {
+            case R3_SILENT_WARD -> RoomPlan.r3DebugSeed();
+            case R5_PRAYER_HALL -> RoomPlan.r5DebugSeed();
+            default -> ctx.getSource().getPlayerOrException().getRandom().nextLong();
+        };
         return startRoom(ctx, kind, seed);
     }
 
@@ -140,11 +170,17 @@ public final class TrialDebug {
             case R1_OBSERVATION -> TrialRun.Room.RELAY;
             case R2_POWER -> TrialRun.Room.VAULT;
             case R3_SILENT_WARD -> TrialRun.Room.INFIRMARY;
+            case R5_PRAYER_HALL -> TrialRun.Room.NEST;
             default -> throw new IllegalArgumentException("No debug trial site for room kind " + kind);
         };
         RoomPlan.Spec spec = new RoomPlan.Spec(site, seed);
         RoomRuntime room = RoomRuntime.create(level, spec, player);
         room.setAllowPostClearInteract(true);
+        room.setEventState(debugEventState);
+        debugEventState.activateForNextCombat();
+        if (kind == RoomPlan.RoomKind.R5_PRAYER_HALL) {
+            room.setActProgress01(0.75D);
+        }
         // Keep the arena chunks loaded while the player changes dimension.
         level.getChunkSource().addTicketWithRadius(net.minecraft.server.level.TicketType.ENDER_PEARL,
                 new net.minecraft.world.level.ChunkPos(0, 0), 3);
@@ -165,6 +201,51 @@ public final class TrialDebug {
         return 1;
     }
 
+    /** S28：进入指定类型的事件房；选择后跨房修正写入 debugEventState，待下一个调试房激活。 */
+    private static int startEventRoom(CommandContext<CommandSourceStack> ctx)
+            throws CommandSyntaxException {
+        String raw = StringArgumentType.getString(ctx, "kind");
+        RunEventState.EventKind kind = RunEventState.EventKind.byId(raw);
+        if (kind == null) {
+            ctx.getSource().sendFailure(Component.literal(
+                    "未知事件：" + raw + "；可用：overdraft, observe, last_cast, experiment"));
+            return 0;
+        }
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        if (Trials.trialInProgress()) {
+            ctx.getSource().sendFailure(Component.literal("正式试炼进行中；先 /trial leave 再开调试事件房"));
+            return 0;
+        }
+        ServerLevel level = Trials.trialLevel(ctx.getSource().getServer());
+        if (level == null) {
+            ctx.getSource().sendFailure(Component.literal("ew:trial 维度不存在"));
+            return 0;
+        }
+        resetDebugRoom();
+        clearTrialMobs(level);
+        debugEventState.reset();
+        long seed = player.getRandom().nextLong();
+        debugEventState.startEvent(kind);
+        RoomRuntime room = RoomRuntime.createEvent(level, seed, player, kind, debugEventState);
+        room.setAllowPostClearInteract(true);
+        level.getChunkSource().addTicketWithRadius(net.minecraft.server.level.TicketType.ENDER_PEARL,
+                new net.minecraft.world.level.ChunkPos(0, 0), 3);
+        RoomBuilder.buildRoom(level, RoomPlan.eventSpec(seed), room.devices().views());
+        room.spawnWave();
+        if (!player.teleportTo(level, RoomPlan.SPAWN_X, RoomPlan.SPAWN_Y, RoomPlan.SPAWN_Z,
+                java.util.Set.of(), RoomPlan.SPAWN_YAW, 0.0F, true)) {
+            room.stop();
+            ctx.getSource().sendFailure(Component.literal("传送到调试事件房失败"));
+            return 0;
+        }
+        debugRoom = room;
+        debugOwnerId = player.getUUID();
+        room.sendSnapshot(player);
+        ctx.getSource().sendSuccess(() -> Component.literal("事件房 " + kind.id()
+                + " 已就绪 · 右键选项 · 然后 /ew debug room r5 [seed] 实测跨房修正"), false);
+        return 1;
+    }
+
     private static int clearRoom(CommandContext<CommandSourceStack> ctx) {
         if (Trials.trialInProgress()) {
             ctx.getSource().sendFailure(Component.literal("正式试炼进行中，不能用调试清理"));
@@ -172,6 +253,7 @@ public final class TrialDebug {
         }
         ServerLevel level = Trials.trialLevel(ctx.getSource().getServer());
         resetDebugRoom();
+        debugEventState.reset();
         int removed = level == null ? 0 : clearTrialMobs(level);
         final int count = removed;
         ctx.getSource().sendSuccess(() -> Component.literal("已清理调试房间状态与 " + count + " 只残余试炼怪"), false);
@@ -197,8 +279,20 @@ public final class TrialDebug {
         if (room == null || room.stopped()) {
             return;
         }
+        if (room.level().getGameTime() % 20L == 0L) {
+            double regen = debugEventState.extraManaRegenPerSecond();
+            ServerPlayer owner = debugOwner(room.level());
+            if (owner != null && regen > 0.0D) {
+                PlayerStats.addMana(owner, regen);
+            }
+        }
         RoomRuntime.Outcome outcome = room.tick();
         if (outcome == RoomRuntime.Outcome.CLEARED) {
+            double eventClearMana = debugEventState.onCombatCleared();
+            ServerPlayer owner = debugOwner(room.level());
+            if (owner != null && eventClearMana > 0.0D) {
+                PlayerStats.addMana(owner, eventClearMana);
+            }
             notifyOwner(room, "调试房间通关");
         } else if (outcome == RoomRuntime.Outcome.FAILED) {
             notifyOwner(room, "敌人异常离场");
@@ -229,6 +323,37 @@ public final class TrialDebug {
         }
     }
 
+    public static double debugIncomingDamageMultiplier(ServerPlayer player) {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped() || player == null || !room.ownedBy(player)) {
+            return 1.0D;
+        }
+        return debugEventState.incomingDamageMultiplier();
+    }
+
+    public static double debugOutgoingDamageMultiplier(ServerPlayer player,
+                                                       net.minecraft.world.entity.Entity target,
+                                                       boolean spell) {
+        RoomRuntime room = debugRoom;
+        if (room == null || room.stopped() || player == null || target == null
+                || !room.ownedBy(player) || !room.ownsMob(target)) {
+            return 1.0D;
+        }
+        return debugEventState.outgoingDamageMultiplier(spell);
+    }
+
+    private static ServerPlayer debugOwner(ServerLevel level) {
+        if (debugOwnerId == null) {
+            return null;
+        }
+        for (ServerPlayer player : level.players()) {
+            if (player.getUUID().equals(debugOwnerId)) {
+                return player;
+            }
+        }
+        return null;
+    }
+
     /** S27：正式伤害事件在调试房间里的误伤被动人形转发。 */
     public static boolean debugOnPassiveHarmed(ServerPlayer attacker, TrialHumanoid patient) {
         RoomRuntime room = debugRoom;
@@ -255,6 +380,11 @@ public final class TrialDebug {
         if (room != null) {
             room.stop();
         }
+    }
+
+    /** 服务器停止 / 显式 clear 才清理跨房调试事件状态；重开房间本身不清 pending。 */
+    public static void resetDebugEventState() {
+        debugEventState.reset();
     }
 
     private static void notifyOwner(RoomRuntime room, String message) {

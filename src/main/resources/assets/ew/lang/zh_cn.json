@@ -292,5 +292,29 @@
   "entity.ew.trial_humanoid.m7_empty_string": "投机者壳 · 空弦",
   "entity.ew.trial_humanoid.m13_warden": "长剑监察体",
   "entity.ew.trial_humanoid.m3_striker": "Relc 速袭试验体",
-  "entity.ew.trial_humanoid.passive_patient": "静默病患"
+  "entity.ew.trial_humanoid.passive_patient": "静默病患",
+  "entity.ew.trial_humanoid.m6_eroder": "蚀理信徒",
+  "entity.ew.trial_humanoid.m6_hollow": "毁灭者壳 · 虚刃狂信徒",
+  "entity.ew.trial_humanoid.m9_sufferer": "信仰者壳 · 受难者",
+
+  "ew.event.overdraft.title": "超额授信",
+  "ew.event.overdraft.prompt": "接入台检测到透支通道仍处于开放态。",
+  "ew.event.overdraft.opt0": "签署授信：+60 精神力，下场战斗伤害 +20%（代价：-18% 理智）",
+  "ew.event.overdraft.opt1": "拒绝授信：稳妥恢复 +4 生命",
+
+  "ew.event.observe.title": "异常观察",
+  "ew.event.observe.prompt": "观测记录仪允许主动压低理智以换取异常频谱。",
+  "ew.event.observe.opt0": "主动降理智观测：-25% 理智，下场透视变体与拟态且清场 +35 精神力",
+  "ew.event.observe.opt1": "维持理性记录：恢复 +15% 理智",
+
+  "ew.event.last_cast.title": "最后一次施法",
+  "ew.event.last_cast.prompt": "失稳炉芯即将完成最后一次透支施法。",
+  "ew.event.last_cast.opt0": "放任炉芯过载：迎战半血异化体，胜后 +6 生命且下场伤害 +30%",
+  "ew.event.last_cast.opt1": "强行熄灭炉芯：安全中止，立刻获得 +30 精神力与 +10% 理智",
+
+  "ew.event.experiment.title": "观测实验",
+  "ew.event.experiment.prompt": "Tale 采样端口请求公开一项战斗模组数据。",
+  "ew.event.experiment.opt0": "暴露近战数据：下场近战 -15%，法术 +35% 且每秒 +2 精神力",
+  "ew.event.experiment.opt1": "暴露法术数据：下场法术 -15%，近战 +35% 且受到伤害 -15%",
+  "ew.event.experiment.opt2": "拒绝接入测试：立刻恢复 +4 生命"
 }

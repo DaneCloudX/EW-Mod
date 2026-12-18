@@ -6,6 +6,8 @@ import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.net.RoomDevicesPayload;
 import com.ew.ew.player.PlayerStats;
 import com.ew.ew.registry.EWEntities;
+import com.ew.ew.trial.RunEventState;
+import com.ew.ew.trial.RunEventState.EventKind;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -87,6 +89,11 @@ public final class RoomRuntime {
     private final Map<Integer, Long> lastPassivePenaltyTick = new HashMap<>();
     /** 试炼当前房间进度 0..1（ENTRY=0 / 后续按 (room-1)/(LAST-1) 线性）；调试房默认 0。 */
     private double actProgress01;
+    /** 事件房抉择 / 跨房修正（正式试炼与调试房各自注入，纯状态机随房间存活）。 */
+    private RunEventState eventState;
+    /** LAST_CAST 选 A 后，半血伏击者未击杀前为 true。 */
+    private boolean eventAmbushPending;
+    private int r5ErosionTicks;
 
     private Outcome outcome = Outcome.ONGOING;
     private boolean cleared;
@@ -131,15 +138,34 @@ public final class RoomRuntime {
     };
 
     private RoomRuntime(ServerLevel level, RoomPlan.Spec spec, ServerPlayer owner) {
+        this(level, spec, owner, RoomDevices.create(spec));
+    }
+
+    private RoomRuntime(ServerLevel level, RoomPlan.Spec spec, ServerPlayer owner,
+                        RoomDevices devices) {
         this.level = Objects.requireNonNull(level, "level");
         this.spec = Objects.requireNonNull(spec, "spec");
         this.owner = owner;
-        this.devices = RoomDevices.create(spec);
+        this.devices = Objects.requireNonNull(devices, "devices");
     }
 
     /** 建立一台房间运行时（状态机初始布局由 {@link RoomPlan.Spec} 的 seed 决定）。 */
     public static RoomRuntime create(ServerLevel level, RoomPlan.Spec spec, ServerPlayer owner) {
         return new RoomRuntime(level, spec, owner);
+    }
+
+    /**
+     * S28 事件房工厂：RoomKind 显式 EVENT_CHAMBER（不改 TrialRun），设备选项按 kind 生成。
+     */
+    public static RoomRuntime createEvent(ServerLevel level, long seed, ServerPlayer owner,
+                                          EventKind kind, RunEventState state) {
+        Objects.requireNonNull(kind, "kind");
+        Objects.requireNonNull(state, "state");
+        RoomPlan.Spec spec = RoomPlan.eventSpec(seed);
+        RoomRuntime runtime = new RoomRuntime(level, spec, owner, RoomDevices.event(kind));
+        runtime.eventState = state;
+        state.startEvent(kind);
+        return runtime;
     }
 
     // ------------------------------------------------------------ 只读状态
@@ -193,6 +219,19 @@ public final class RoomRuntime {
 
     public boolean ownedBy(ServerPlayer player) {
         return player != null && owner != null && owner.getUUID().equals(player.getUUID());
+    }
+
+    /** 注入跨房事件状态（正式由 Trials 持有，调试由 TrialDebug.debugEventState 持有）。 */
+    public void setEventState(RunEventState state) {
+        this.eventState = state;
+    }
+
+    public RunEventState eventState() {
+        return eventState;
+    }
+
+    public boolean eventAmbushPending() {
+        return eventAmbushPending;
     }
 
     public void setListener(Listener listener) {
@@ -332,6 +371,7 @@ public final class RoomRuntime {
             }
             return Outcome.ONGOING;
         }
+        enforceForcedAnomalyReveal();
         // 1) 先检查「敌人异常离场」：被外部 discard 且不是战死 → 判负（安全清怪走 clearSafely，先置 cleared）。
         for (Mob mob : wave) {
             if (mob.isRemoved() && !mob.isDeadOrDying()) {
@@ -347,14 +387,27 @@ public final class RoomRuntime {
         apply(events);
         commit();
 
+        // S28：R5 外环侵蚀；清光怪或三祭坛全中断 / 玩家死亡时停止，避免清场后折磨。
+        tickR5Erosion();
+        // 事件房 LAST_CAST 选 A：伏击者死后先结算“立即 +6HP + 下房 1.30 增伤”。
+        if (spec.kind() == RoomPlan.RoomKind.EVENT_CHAMBER
+                && eventAmbushPending && devices.eventResolved() && wave.isEmpty()) {
+            completeEventAmbush();
+        }
+
         // 3) 通关判定（纯函数，可单测）：已经发过 clear 信号后永远不再发。
         boolean allObservations = devices.allObservationDisabled();
         boolean allRecords = devices.allRecordsCollected();
-        if (shouldSignalClear(spec.kind(), allObservations, allRecords, wave.isEmpty(), cleared)) {
+        boolean allAltars = devices.allPrayerAltarsDisrupted();
+        boolean eventResolved = devices.eventResolved();
+        if (shouldSignalClear(spec.kind(), allObservations, allRecords, allAltars,
+                eventResolved, eventAmbushPending, wave.isEmpty(), cleared)) {
             // 安全非清敌通关：R1 两处观测全 DISABLED / R3 集齐三份记录 —— 先置通关，
             // 再安全 discard 残余敌人（以及 R3 被动人形）并清空列表。
             if ((spec.kind() == RoomPlan.RoomKind.R1_OBSERVATION && allObservations)
-                    || spec.kind() == RoomPlan.RoomKind.R3_SILENT_WARD) {
+                    || spec.kind() == RoomPlan.RoomKind.R3_SILENT_WARD
+                    || spec.kind() == RoomPlan.RoomKind.R5_PRAYER_HALL
+                    || spec.kind() == RoomPlan.RoomKind.EVENT_CHAMBER) {
                 return safeClear();
             }
             // 常规清场（R1 也可清怪通关；R2 靠击杀全部敌人）。
@@ -388,8 +441,17 @@ public final class RoomRuntime {
      */
     public static boolean shouldSignalClear(RoomPlan.RoomKind kind, boolean objectiveComplete,
                                             boolean waveEmpty, boolean alreadyCleared) {
-        return shouldSignalClear(kind, objectiveComplete, objectiveComplete,
-                waveEmpty, alreadyCleared);
+        if (alreadyCleared) {
+            return false;
+        }
+        return switch (kind) {
+            case R1_OBSERVATION, R3_SILENT_WARD -> objectiveComplete || waveEmpty;
+            // S28 关键防坑：清光怪绝不代替三祭坛；R5 只认祭坛目标。
+            case R5_PRAYER_HALL -> objectiveComplete;
+            // 兼容旧调用：事件已解决且 wave 空才通过（有伏击时 wave 必不空）。
+            case EVENT_CHAMBER -> objectiveComplete && waveEmpty;
+            default -> waveEmpty;
+        };
     }
 
     /**
@@ -402,13 +464,135 @@ public final class RoomRuntime {
         if (alreadyCleared) {
             return false;
         }
-        if (kind == RoomPlan.RoomKind.R1_OBSERVATION && allObservationsDisabled) {
-            return true;
+        return switch (kind) {
+            case R1_OBSERVATION -> allObservationsDisabled || waveEmpty;
+            case R3_SILENT_WARD -> allRecordsCollected || waveEmpty;
+            // 旧 5 参兼容：R5 接受两个目标位中任一作为祭坛完成位，并忽略 waveEmpty。
+            case R5_PRAYER_HALL -> allObservationsDisabled || allRecordsCollected;
+            // 旧 5 参兼容：EVENT 第 2 位读 eventResolved、第 3 位读 eventAmbushPending。
+            case EVENT_CHAMBER -> allObservationsDisabled
+                    && (!allRecordsCollected || waveEmpty);
+            default -> waveEmpty;
+        };
+    }
+
+    // ------------------------------------------------------------ S28 R5 / EVENT 实时逻辑
+
+    /**
+     * 纯逻辑外环侵蚀判定：必须是 R5、尚有存活敌人、三祭坛未全中断，玩家在房内且距
+     * 圆心 (0.5,0.5) 严格大于 8.5 格。
+     */
+    public static boolean shouldApplyR5Erosion(RoomPlan.RoomKind kind, boolean allAltarsDisrupted,
+                                               boolean waveEmpty, boolean playerInsideRoom,
+                                               double distanceFromCenter) {
+        return kind == RoomPlan.RoomKind.R5_PRAYER_HALL
+                && !allAltarsDisrupted && !waveEmpty && playerInsideRoom
+                && distanceFromCenter > RoomPlan.R5_INNER_RADIUS;
+    }
+
+    private void tickR5Erosion() {
+        if (spec.kind() != RoomPlan.RoomKind.R5_PRAYER_HALL) {
+            return;
         }
-        if (kind == RoomPlan.RoomKind.R3_SILENT_WARD && allRecordsCollected) {
-            return true;
+        if (owner == null || !owner.isAlive() || owner.isSpectator() || owner.level() != level) {
+            r5ErosionTicks = 0;
+            return;
         }
-        return waveEmpty;
+        double dx = owner.getX() - 0.5D;
+        double dz = owner.getZ() - 0.5D;
+        boolean eligible = shouldApplyR5Erosion(spec.kind(),
+                devices.allPrayerAltarsDisrupted(), wave.isEmpty(),
+                RoomPlan.inside(owner.getX(), owner.getZ()), Math.sqrt(dx * dx + dz * dz));
+        if (!eligible) {
+            r5ErosionTicks = 0;
+            return;
+        }
+        if (++r5ErosionTicks >= RoomPlan.R5_EROSION_INTERVAL_TICKS) {
+            r5ErosionTicks = 0;
+            PlayerStats.addSanity(owner, -RoomPlan.R5_EROSION_SANITY_STEP);
+            level.playSound(null, owner.getX(), owner.getY(), owner.getZ(),
+                    SoundEvents.SOUL_ESCAPE.value(), SoundSource.HOSTILE, 0.28F, 0.55F);
+        }
+    }
+
+    private void enforceForcedAnomalyReveal() {
+        if (eventState == null || !eventState.forcedAnomalyReveal()
+                || owner == null || !owner.isAlive() || owner.isSpectator()) {
+            return;
+        }
+        // 不改包结构：把玩家理智压到 65%，现有客户端异常感知自然覆盖所有混淆变体与 M12。
+        if (PlayerStats.sanity(owner) > 65.0D) {
+            PlayerStats.setSanity(owner, 65.0D);
+        }
+    }
+
+    private void applyResolution(ServerPlayer player, RunEventState.Resolution resolution) {
+        if (player == null || resolution == null || !player.isAlive()) {
+            return;
+        }
+        if (resolution.manaGain() != 0.0D) {
+            PlayerStats.addMana(player, resolution.manaGain());
+        }
+        if (resolution.healthGain() > 0.0D) {
+            player.heal((float) resolution.healthGain());
+        }
+        if (resolution.sanityMultiplier() != 1.0D) {
+            PlayerStats.setSanity(player, resolution.sanityAfter(PlayerStats.sanity(player)));
+        }
+        if (resolution.ambushFeralPending()) {
+            spawnEventAmbush();
+        }
+    }
+
+    private void spawnEventAmbush() {
+        RoomPlan.Point at = RoomPlan.EVENT_AMBUSH_POINT;
+        TrialHumanoid mob = spawnHumanoid(EnemyKind.M1_FERAL, at.x(), at.y(), at.z());
+        if (mob == null) {
+            eventAmbushPending = false;
+            return;
+        }
+        mob.setHealth(Math.max(1.0F, mob.getMaxHealth() * 0.5F));
+        if (owner != null && owner.isAlive()) {
+            mob.setTarget(owner);
+        }
+        // M1_FERAL 的既有暴走态：明确写 enraged=true，确保发射 FLAG_ENRAGED 并仇恨玩家。
+        mob.brain().resetToFeral();
+        wave.add(mob);
+        eventAmbushPending = true;
+    }
+
+    private void completeEventAmbush() {
+        eventAmbushPending = false;
+        if (eventState == null) {
+            return;
+        }
+        RunEventState.Resolution completion = eventState.completeLastCastAmbush();
+        applyResolution(owner, completion);
+    }
+
+    /**
+     * S28 全量目标入口：R5 只认三祭坛全中断；EVENT 认 eventResolved 且无待击杀伏击
+     * （或 wave 已空）。R2 / LEGACY 仍只靠清场。
+     */
+    public static boolean shouldSignalClear(RoomPlan.RoomKind kind,
+                                            boolean allObservationsDisabled,
+                                            boolean allRecordsCollected,
+                                            boolean allPrayerAltarsDisrupted,
+                                            boolean eventResolved,
+                                            boolean eventAmbushPending,
+                                            boolean waveEmpty,
+                                            boolean alreadyCleared) {
+        if (alreadyCleared) {
+            return false;
+        }
+        return switch (kind) {
+            case R1_OBSERVATION -> allObservationsDisabled || waveEmpty;
+            case R3_SILENT_WARD -> allRecordsCollected || waveEmpty;
+            case R5_PRAYER_HALL -> allPrayerAltarsDisrupted;
+            case EVENT_CHAMBER -> eventResolved
+                    && (!eventAmbushPending || waveEmpty);
+            default -> waveEmpty;
+        };
     }
 
     /**
@@ -484,6 +668,35 @@ public final class RoomRuntime {
                 PlayerStats.addMana(player, RoomDevices.SUPPLY_MANA);
                 player.heal(RoomDevices.SUPPLY_HEALTH);
             }
+        }
+
+        // S28 R5 清心补给钵：+25 MP / +12 理智，一次性幂等由状态机保证。
+        for (RoomDevices.BasinGrant grant : events.basinGrants()) {
+            ServerPlayer player = playerById(grant.playerId());
+            if (player != null) {
+                PlayerStats.addMana(player, RoomDevices.BASIN_MANA);
+                PlayerStats.addSanity(player, RoomDevices.BASIN_SANITY);
+                level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.85F, 1.25F);
+            }
+        }
+
+        // S28 事件选项：立即效果走 Resolution；跨房修正留在 RunEventState.pending。
+        for (RoomDevices.EventSelection selection : events.eventSelections()) {
+            EventKind eventKind = EventKind.byOrdinal(selection.eventOrdinal());
+            if (eventKind == null) {
+                continue;
+            }
+            if (this.eventState == null) {
+                this.eventState = new RunEventState();
+            }
+            RunEventState.Resolution resolution =
+                    this.eventState.resolveOption(eventKind, selection.optionIndex());
+            ServerPlayer player = playerById(selection.playerId());
+            if (player == null) {
+                player = owner;
+            }
+            applyResolution(player, resolution);
         }
 
         // 拟态终端伏击：M1_DISGUISED（正面）或 M1_FERAL（背面布设被敌怪踩中）；新怪立刻纳入 wave。

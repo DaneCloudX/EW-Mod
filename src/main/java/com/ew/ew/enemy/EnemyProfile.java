@@ -37,7 +37,13 @@ public final class EnemyProfile {
         /** S27 投机者壳·空弦：M7 的假锁 / 真锁混淆变体，0 MP 人造人。 */
         M7_EMPTY_STRING("m7_empty_string", true),
         /** S27 静默病患：非敌对、绝不主动索敌，误伤由房间结算有限惩罚。 */
-        PASSIVE_PATIENT("passive_patient", true);
+        PASSIVE_PATIENT("passive_patient", true),
+        /** S28 蚀理信徒：低垂镰刀追击，命中削 8 点理智。 */
+        M6_ERODER("m6_eroder", true),
+        /** S28 毁灭者壳·虚刃狂信徒：M6 的 10% 混淆变体，16t 广域重斩。 */
+        M6_HOLLOW("m6_hollow", true),
+        /** S28 信仰者壳·受难者：单束供能施法体，死亡时断链反噬。 */
+        M9_SUFFERER("m9_sufferer", true);
 
         private final String id;
         private final boolean implemented;
@@ -121,7 +127,17 @@ public final class EnemyProfile {
         /** 空弦：直立拉弓，比真实 M7 的后倾瞄准多 10% 破绽。 */
         ARCHER_AIM_UPRIGHT,
         /** 静默病患：偶发缓慢踱步 / 静止看人的非敌对姿态。 */
-        PATIENT_IDLE;
+        PATIENT_IDLE,
+        /** M6 蚀理信徒：低垂镰刀追击。 */
+        ERODER_STALK,
+        /** M6 蚀理信徒：14t 蚀理镰斩前摇与出招。 */
+        ERODER_SLASH,
+        /** M6_HOLLOW：高举镰刀扛肩，10% 视觉破绽。 */
+        HOLLOW_CARRY,
+        /** M6_HOLLOW：16t ±80° 广域重斩前摇与出招。 */
+        HOLLOW_CLEAVE,
+        /** M9 受难者：蒙眼微弓背单束供能。 */
+        SUFFERER_CHANNEL;
 
         public static CombatPose byName(String raw) {
             if (raw != null) {
@@ -225,6 +241,15 @@ public final class EnemyProfile {
         // S27 静默病患：24 HP / 0.14 慢步 / 0 伤害 / 0 攻击距离与触发距离，永远不主动出手。
         put(new Entry(EnemyKind.PASSIVE_PATIENT, 24.0D, 0.14D, 0.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
                 20, 40, 0.0D, 0.0D, 0.0D, 0.0D, 0.0D));
+        // S28 M6_ERODER：26 HP / 0.26 移速 / 3.0 伤害 / 14t 前摇 / 20t 冷却 / 2.8 格 / 2.45 格触发。
+        put(new Entry(EnemyKind.M6_ERODER, 26.0D, 0.26D, 3.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                14, 20, 2.8D, 2.45D, 0.0D, 0.0D, 0.0D));
+        // S28 M6_HOLLOW：32 HP / 0.28 移速 / 11.0 重斩 / 16t 前摇 / 26t 冷却 / 3.2 格 / 2.75 格触发。
+        put(new Entry(EnemyKind.M6_HOLLOW, 32.0D, 0.28D, 11.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                16, 26, 3.2D, 2.75D, 0.0D, 0.0D, 0.0D));
+        // S28 M9_SUFFERER：34 HP / 0.19 慢步 / 100 MP / 14 格供能；0 直接伤害。
+        put(new Entry(EnemyKind.M9_SUFFERER, 34.0D, 0.19D, 0.0D, 0.0D, 100.0D, 100.0D, 100.0D, 1,
+                20, 40, 0.0D, 0.0D, 0.0D, 14.0D, 0.5D));
     }
 
     private static void put(Entry entry) {
@@ -268,7 +293,24 @@ public final class EnemyProfile {
             case M2_HEAVY -> EnemyKind.M2_OPPORTUNIST;
             case M4_CASTER -> EnemyKind.M4_OVERDRAFT;
             case M7_ARCHER -> EnemyKind.M7_EMPTY_STRING;
+            case M6_ERODER -> EnemyKind.M6_HOLLOW;
             default -> prototype;
+        };
+    }
+
+    /**
+     * S28：头顶名牌可见种类（纯映射，不依赖 Minecraft Component）。混淆体在显形前
+     * 伪装成同一套原型，避免客户端名牌提前泄露身份。
+     */
+    public static EnemyKind displayKind(EnemyKind kind) {
+        if (kind == null) {
+            return EnemyKind.M1_DISGUISED;
+        }
+        return switch (kind) {
+            case M1_DISGUISED -> EnemyKind.PASSIVE_PATIENT;
+            case M7_EMPTY_STRING -> EnemyKind.M7_ARCHER;
+            case M6_HOLLOW -> EnemyKind.M6_ERODER;
+            default -> kind;
         };
     }
 
@@ -369,7 +411,7 @@ public final class EnemyProfile {
         }
     }
 
-    /** 调试命令 / 英文补全用的全部已实装 id（S27 起为 12 种）。 */
+    /** 调试命令 / 英文补全用的全部已实装 id（S28 起为 15 种）。 */
     public static List<String> playableIds() {
         List<String> ids = new ArrayList<>();
         for (EnemyKind kind : EnemyKind.values()) {

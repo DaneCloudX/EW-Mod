@@ -86,6 +86,9 @@ public final class RoomDeviceRenderer {
                 case R3_RECORD_TERMINAL -> drawRecord(quadVc, pose, cam, d, continuousTick, false);
                 case R2_POWER_ARRAY -> drawPowerCoreFaces(quadVc, pose, cam, d, continuousTick, seconds);
                 case M12_TERMINAL -> drawTerminalScreenFace(quadVc, pose, cam, playerPos, d, continuousTick);
+                case R5_PRAYER_ALTAR -> drawPrayerAltar(quadVc, pose, cam, d, continuousTick, seconds, false);
+                case R5_INNER_BASIN -> drawInnerBasin(quadVc, pose, cam, d, continuousTick, false);
+                case EVENT_OPTION -> drawEventOption(quadVc, pose, cam, d, continuousTick, seconds, false);
                 default -> {
                 }
             }
@@ -108,6 +111,22 @@ public final class RoomDeviceRenderer {
                 case M12_TERMINAL -> drawTerminalGeometry(lineVc, pose, cam, playerPos, d,
                         continuousTick, seconds, perceptionOn, perceptionPulse);
                 case R3_RECORD_TERMINAL -> drawRecord(lineVc, pose, cam, d, continuousTick, true);
+                case R5_PRAYER_ALTAR -> drawPrayerAltar(lineVc, pose, cam, d, continuousTick, seconds, true);
+                case R5_INNER_BASIN -> drawInnerBasin(lineVc, pose, cam, d, continuousTick, true);
+                case EVENT_OPTION -> drawEventOption(lineVc, pose, cam, d, continuousTick, seconds, true);
+            }
+        }
+        // S28 R5 内外环地面清晰界环（存在未中断祭坛时显示；玩家踏出外环即轻脉动淡紫提示进内环）。
+        if (ClientRoomStore.roomKind() == RoomPlan.RoomKind.R5_PRAYER_HALL) {
+            boolean altarActive = false;
+            for (DeviceView d : devices) {
+                if (d.type() == RoomDevices.DeviceType.R5_PRAYER_ALTAR && d.state() != DeviceState.DISABLED) {
+                    altarActive = true;
+                    break;
+                }
+            }
+            if (altarActive) {
+                drawR5BoundaryRing(lineVc, pose, cam, playerPos, seconds);
             }
         }
         buffers.endBatch(RenderTypes.dragonRays());
@@ -149,6 +168,170 @@ public final class RoomDeviceRenderer {
                 RuneGeometry.quad(vc, mat, -0.31,z-0.014, end,z-0.014, end,z+0.014, -0.31,z+0.014, rim);
             }
         }
+        pose.popPose();
+    }
+
+    // ================================================================ S28 R5 祭坛 / 补给钵 / 界环 / 事件菱碑
+
+    private static void drawPrayerAltar(VertexConsumer vc, PoseStack pose, Vec3 cam, DeviceView d,
+                                        double tick, double seconds, boolean edges) {
+        pose.pushPose();
+        pose.translate(d.x() + 0.5D - cam.x, d.y() + 2.30D - cam.y, d.z() + 0.5D - cam.z);
+        if (d.state() == DeviceState.DISABLED) {
+            if (edges) {
+                drawHorizontalRing(vc, pose.last(), 0.28D, 0.016D, 0x5B6F82, 0.52F, 24);
+                drawHorizontalRing(vc, pose.last(), 0.14D, 0.010D, 0x8BA6BA, 0.42F, 16);
+            }
+            pose.popPose();
+            return;
+        }
+        boolean channeling = d.state() == DeviceState.CHANNELING;
+        float prog = d.durationTicks() > 0
+                ? Mth.clamp(d.interactionTicks() / (float) d.durationTicks(), 0.0F, 1.0F)
+                : 0.0F;
+        double bob = Math.sin(tick * 0.10D + d.id()) * 0.055D;
+        int mainRgb = channeling ? 0x73ECF3 : 0xD8EEFF;
+        int accentRgb = channeling ? 0xFFFFFF : 0x8CCCF0;
+
+        if (edges) {
+            // 外层三段旋转祷告钟环
+            double spin = seconds * (channeling ? 2.4D : 0.95D);
+            for (int i = 0; i < 3; i++) {
+                double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+                drawHorizontalArc(vc, pose.last(), a0, a0 + 1.45D, 0.56D, 0.595D, 10, mainRgb, 0.80F);
+            }
+            // 引导打断期间：清晰青白填充弧
+            if (channeling && prog > 0.01F) {
+                drawHorizontalArc(vc, pose.last(), 0.0D, Math.PI * 2.0D * prog,
+                        0.40D, 0.465D, 24, 0x5CEBF5, 0.95F);
+            } else {
+                drawHorizontalRing(vc, pose.last(), 0.36D, 0.014D, accentRgb, 0.55F, 24);
+            }
+            // 中央立起小香炉菱晶线框（世界坐标提交给 drawRibbon，保证任意视角与坐标下都面向镜头）
+            pose.popPose();
+            pose.pushPose();
+            pose.translate(-cam.x, -cam.y, -cam.z);
+            PoseStack.Pose wMat = pose.last();
+            double cx = d.x() + 0.5D;
+            double cy = d.y() + 2.42D + bob;
+            double cz = d.z() + 0.5D;
+            double rot = seconds * 1.1D + d.id();
+            double r = 0.22D;
+            double h = 0.36D;
+            for (int i = 0; i < 4; i++) {
+                double a = rot + i * Math.PI * 0.5D;
+                double b = a + Math.PI * 0.5D;
+                double ax = cx + Math.cos(a) * r, az = cz + Math.sin(a) * r;
+                double bx = cx + Math.cos(b) * r, bz = cz + Math.sin(b) * r;
+                drawRibbon(vc, wMat, cam, ax, cy, az, cx, cy + h, cz, 0.016D, mainRgb, 0.88D);
+                drawRibbon(vc, wMat, cam, ax, cy, az, cx, cy - h, cz, 0.016D, accentRgb, 0.72D);
+                drawRibbon(vc, wMat, cam, ax, cy, az, bx, cy, bz, 0.014D, mainRgb, 0.76D);
+            }
+        } else {
+            pose.translate(0.0D, 0.12D + bob, 0.0D);
+            pose.mulPose(Axis.YP.rotation((float) (seconds * 1.1D + d.id())));
+            PoseStack.Pose cMat = pose.last();
+            debugQuad3D(vc, cMat, -0.18D, 0.0D, 0.0D, 0.0D, 0.30D, 0.0D,
+                    0.18D, 0.0D, 0.0D, 0.0D, -0.30D, 0.0D, mainRgb, 0.28F);
+            debugQuad3D(vc, cMat, 0.0D, 0.0D, -0.18D, 0.0D, 0.30D, 0.0D,
+                    0.0D, 0.0D, 0.18D, 0.0D, -0.30D, 0.0D, mainRgb, 0.28F);
+        }
+        pose.popPose();
+    }
+
+    private static void drawInnerBasin(VertexConsumer vc, PoseStack pose, Vec3 cam, DeviceView d,
+                                       double tick, boolean edges) {
+        pose.pushPose();
+        pose.translate(d.x() + 0.5D - cam.x, d.y() + 1.18D - cam.y, d.z() + 0.5D - cam.z);
+        if (d.state() != DeviceState.BASIN_READY) {
+            if (edges) {
+                drawHorizontalRing(vc, pose.last(), 0.24D, 0.010D, 0x566470, 0.32F, 16);
+            }
+            pose.popPose();
+            return;
+        }
+        double wave = (tick * 0.032D + d.id() * 0.37D) % 1.0D;
+        if (edges) {
+            drawHorizontalRing(vc, pose.last(), 0.36D, 0.020D, 0x7CF2E8, 0.85F, 24);
+            double rippleR = 0.18D + 0.34D * wave;
+            drawHorizontalRing(vc, pose.last(), rippleR, 0.014D, 0xC8FFF8, (float) ((1.0D - wave) * 0.78D), 24);
+        } else {
+            debugQuad3D(vc, pose.last(),
+                    -0.28D, 0.0D, -0.28D, 0.28D, 0.0D, -0.28D,
+                    0.28D, 0.0D, 0.28D, -0.28D, 0.0D, 0.28D,
+                    0x6CEAE0, 0.30F);
+        }
+        pose.popPose();
+    }
+
+    private static void drawEventOption(VertexConsumer vc, PoseStack pose, Vec3 cam, DeviceView d,
+                                        double tick, double seconds, boolean edges) {
+        int optIdx = RoomDevices.decodeEventOptionIndex(d.visualFlags());
+        boolean chosen = d.state() == DeviceState.EVENT_CHOSEN;
+        boolean locked = d.state() == DeviceState.EVENT_LOCKED;
+        int mainRgb = chosen ? 0xFFE699 : locked ? 0x5B6673 : switch (optIdx) {
+            case 0 -> 0x73ECF3;
+            case 1 -> 0xC2E8FF;
+            default -> 0x9FF5D0;
+        };
+        float alpha = locked ? 0.32F : (chosen ? 0.96F : 0.84F);
+        double bob = locked ? 0.0D : Math.sin(tick * 0.095D + optIdx * 1.4D) * 0.05D;
+
+        pose.pushPose();
+        pose.translate(d.x() + 0.5D - cam.x, d.y() + 2.38D + bob - cam.y, d.z() + 0.5D - cam.z);
+        if (edges) {
+            // 底部选项环 + 对应索引刻度段（1/2/3 段直观区分选项 A/B/C）
+            int segs = Math.min(3, optIdx + 1);
+            double spin = seconds * (chosen ? 1.8D : 0.7D);
+            for (int i = 0; i < segs; i++) {
+                double a0 = spin + i * (Math.PI * 2.0D / segs);
+                drawHorizontalArc(vc, pose.last(), a0, a0 + (Math.PI * 1.3D / segs),
+                        0.42D, 0.455D, 10, mainRgb, alpha);
+            }
+            if (chosen) {
+                drawHorizontalRing(vc, pose.last(), 0.56D, 0.022D, 0xFFF4C2, 0.90F, 28);
+            }
+            // 面向玩家的极简 Tale 悬浮选项碑框
+            pose.translate(0.0D, 0.34D, 0.0D);
+            pose.mulPose(Axis.YP.rotation((float) Math.atan2(facingX(d.facingOrdinal()), facingZ(d.facingOrdinal()))));
+            pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            PoseStack.Pose mat = pose.last();
+            int rim = RuneGeometry.color(mainRgb, alpha);
+            for (int sign : new int[]{-1, 1}) {
+                double x = sign * 0.34D, z = sign * 0.44D;
+                RuneGeometry.quad(vc, mat, -0.35D, z - 0.012D, 0.35D, z - 0.012D,
+                        0.35D, z + 0.012D, -0.35D, z + 0.012D, rim);
+                RuneGeometry.quad(vc, mat, x - 0.012D, -0.44D, x + 0.012D, -0.44D,
+                        x + 0.012D, 0.44D, x - 0.012D, 0.44D, rim);
+            }
+            // 内框刻度横线表示选项序号
+            for (int i = 0; i < segs; i++) {
+                double z = 0.16D - i * 0.16D;
+                RuneGeometry.quad(vc, mat, -0.20D, z - 0.016D, 0.20D, z - 0.016D,
+                        0.20D, z + 0.016D, -0.20D, z + 0.016D, rim);
+            }
+        } else if (!locked) {
+            pose.translate(0.0D, 0.34D, 0.0D);
+            pose.mulPose(Axis.YP.rotation((float) Math.atan2(facingX(d.facingOrdinal()), facingZ(d.facingOrdinal()))));
+            pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            debugQuad3D(vc, pose.last(),
+                    -0.33D, 0.0D, -0.43D, 0.33D, 0.0D, -0.43D,
+                    0.33D, 0.0D, 0.43D, -0.33D, 0.0D, 0.43D,
+                    mainRgb, chosen ? 0.34F : 0.22F);
+        }
+        pose.popPose();
+    }
+
+    private static void drawR5BoundaryRing(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                           Vec3 playerPos, double seconds) {
+        double dist = Math.hypot(playerPos.x - 0.5D, playerPos.z - 0.5D);
+        boolean outside = dist > RoomPlan.R5_INNER_RADIUS;
+        float pulse = outside ? (0.55F + 0.35F * (float) Math.sin(seconds * 5.2D)) : 0.34F;
+        int rgb = outside ? 0xC696FF : 0x9ED8E8;
+        pose.pushPose();
+        pose.translate(0.5D - cam.x, RoomPlan.FLOOR_Y + 1.06D - cam.y, 0.5D - cam.z);
+        drawHorizontalRing(vc, pose.last(), RoomPlan.R5_INNER_RADIUS, outside ? 0.065D : 0.036D,
+                rgb, pulse, 64);
         pose.popPose();
     }
 

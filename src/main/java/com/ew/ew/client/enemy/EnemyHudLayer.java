@@ -2,6 +2,7 @@ package com.ew.ew.client.enemy;
 
 import com.ew.ew.client.HudChrome;
 import com.ew.ew.client.HudKit;
+import com.ew.ew.client.room.ClientRoomStore;
 import com.ew.ew.config.EWClientConfig;
 import com.ew.ew.enemy.EnemyLinks;
 import com.ew.ew.enemy.EnemyLock;
@@ -10,6 +11,8 @@ import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.enemy.EnemyVitals;
 import com.ew.ew.enemy.EnemyVitals.SanityStage;
 import com.ew.ew.enemy.TrialHumanoid;
+import com.ew.ew.trial.room.RoomDevices;
+import com.ew.ew.trial.room.RoomPlan;
 
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -79,8 +82,8 @@ public final class EnemyHudLayer implements GuiLayer {
         int cx = w / 2;
         int cy = h / 2;
 
-        // 1. 低理智异常感知：极淡的暗紫四角呼吸暗角 + 右下角微小状态提示。
-        renderPerceptionAtmosphere(graphics, minecraft.font, w, h, dt);
+        // 1. 低理智异常感知：极淡的暗紫四角呼吸暗角 + 右下角微小状态提示；R5 外环侵蚀时同区轻提醒。
+        renderPerceptionAtmosphere(graphics, minecraft.font, player, w, h, dt);
 
         // 2. M7 观测长弓手：准星外圈 60/144fps 丝滑方向锁定弧（纯图形无文字提示）。
         renderArcherLockArcs(graphics, level, player, cx, cy, partialTick, dt);
@@ -95,10 +98,11 @@ public final class EnemyHudLayer implements GuiLayer {
     // ============================================================ 1. 异常感知轻氛围
 
     private static void renderPerceptionAtmosphere(GuiGraphicsExtractor graphics, Font font,
-                                                   int w, int h, float dt) {
+                                                   LocalPlayer player, int w, int h, float dt) {
+        boolean r5Eroding = isPlayerInR5OuterErosion(player);
         boolean active = EnemyEffects.isPerceptionActive();
         float pulse = EnemyEffects.currentPerceptionPulse();
-        float target = active ? (0.42F + 0.58F * pulse) : 0.0F;
+        float target = active ? (0.42F + 0.58F * pulse) : (r5Eroding ? 0.55F : 0.0F);
         float k = 1.0F - (float) Math.exp(-8.0D * dt);
         perceptionAlpha = Mth.lerp(k, perceptionAlpha, target);
         if (perceptionAlpha < 0.02F) {
@@ -106,19 +110,41 @@ public final class EnemyHudLayer implements GuiLayer {
         }
 
         // 克制的边缘暗紫微晕（中心 85% 视野完全通透，不糊屏）。
-        int strength = Math.round(36.0F * perceptionAlpha);
+        int strength = Math.round((r5Eroding ? 44.0F : 36.0F) * perceptionAlpha);
         HudChrome.vignette(graphics, w, h, 0x3D1C6E, strength);
 
-        // 右下角极简状态芯片，明确告诉玩家当前处于低理智「异常感知」态。
-        Component label = Component.literal("◈ 异常感知");
+        // 右下角极简状态芯片：外环侵蚀优先提示进入内环，否则提示异常感知态。
+        Component label = r5Eroding
+                ? Component.literal("◈ 外环理智侵蚀 · 进入内环")
+                : Component.literal("◈ 异常感知");
         int textW = font.width(label);
         int x = w - textW - 10;
         int y = h - 18;
         int bgA = Mth.clamp(Math.round(130.0F * perceptionAlpha), 0, 180);
-        int fgA = Mth.clamp(Math.round((155.0F + 95.0F * pulse) * Math.min(1.0F, perceptionAlpha * 1.4F)), 40, 255);
+        int fgA = Mth.clamp(Math.round((155.0F + 95.0F * Math.max(pulse, r5Eroding ? 0.5F : 0.0F))
+                * Math.min(1.0F, perceptionAlpha * 1.4F)), 40, 255);
         graphics.fill(x - 4, y - 2, x + textW + 4, y + 10, (bgA << 24) | 0x160D26);
         graphics.fill(x - 4, y - 2, x - 3, y + 10, (fgA << 24) | 0xC696FF);
         graphics.text(font, label, x, y, (fgA << 24) | 0xD8B4FE, true);
+    }
+
+    private static boolean isPlayerInR5OuterErosion(LocalPlayer player) {
+        if (!ClientRoomStore.active() || ClientRoomStore.roomKind() != RoomPlan.RoomKind.R5_PRAYER_HALL) {
+            return false;
+        }
+        boolean altarRemaining = false;
+        for (RoomDevices.DeviceView d : ClientRoomStore.devices()) {
+            if (d.type() == RoomDevices.DeviceType.R5_PRAYER_ALTAR
+                    && d.state() != RoomDevices.DeviceState.DISABLED) {
+                altarRemaining = true;
+                break;
+            }
+        }
+        if (!altarRemaining) {
+            return false;
+        }
+        double dist = Math.hypot(player.getX() - 0.5D, player.getZ() - 0.5D);
+        return RoomPlan.inside(player.getX(), player.getZ()) && dist > RoomPlan.R5_INNER_RADIUS;
     }
 
     // ============================================================ 2. M7 准星外圈锁定弧
@@ -295,13 +321,13 @@ public final class EnemyHudLayer implements GuiLayer {
         boolean hasSanity = profile.sanityMax() > 0.0D;
         boolean hasMana = profile.manaMax() > 0.0D;
 
-        // 检查附近 M5 是否正在给这只怪连护盾丝 / 回蓝丝。
+        // 检查附近 M5 / M9 是否正在给这只怪连护盾丝 / 回蓝丝。
         boolean manaLinked = false;
         boolean shieldLinked = false;
         int mobId = mob.getId();
         for (Entity entity : level.entitiesForRendering()) {
             if (!(entity instanceof TrialHumanoid other) || !other.isAlive()
-                    || other.getKind() != EnemyKind.M5_SUPPORT) {
+                    || (other.getKind() != EnemyKind.M5_SUPPORT && other.getKind() != EnemyKind.M9_SUFFERER)) {
                 continue;
             }
             if (other.getLinkAId() == mobId) {
@@ -324,6 +350,8 @@ public final class EnemyHudLayer implements GuiLayer {
                 && (mob.getFlags() & TrialHumanoid.FLAG_ENRAGED) == 0;
         Component title = kind == EnemyKind.M7_EMPTY_STRING
                 ? Component.translatable("entity.ew.trial_humanoid." + EnemyKind.M7_ARCHER.id())
+                : kind == EnemyKind.M6_HOLLOW
+                ? Component.translatable("entity.ew.trial_humanoid." + EnemyKind.M6_ERODER.id())
                 : disguisedAsPatient
                 ? Component.translatable("entity.ew.trial_humanoid." + EnemyKind.PASSIVE_PATIENT.id())
                 : mob.hasCustomName() ? mob.getCustomName()

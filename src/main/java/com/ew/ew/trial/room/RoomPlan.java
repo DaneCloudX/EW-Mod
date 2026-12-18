@@ -3,6 +3,7 @@ package com.ew.ew.trial.room;
 import java.util.List;
 import java.util.Objects;
 
+import com.ew.ew.enemy.EnemyProfile;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.trial.TrialRun;
 
@@ -53,7 +54,11 @@ public final class RoomPlan {
         LEGACY,
         R1_OBSERVATION,
         R2_POWER,
-        R3_SILENT_WARD
+        R3_SILENT_WARD,
+        /** S28 环形祷告厅：三座祭坛全部中断才通关。 */
+        R5_PRAYER_HALL,
+        /** S28 事件房：四选一抉择，LAST_CAST A 还有半血伏击。 */
+        EVENT_CHAMBER
     }
 
     /**
@@ -62,7 +67,8 @@ public final class RoomPlan {
      *   <li>{@code RELAY} → R1 交叉观测廊</li>
      *   <li>{@code VAULT} → R2 过载供能室</li>
      *   <li>{@code INFIRMARY} → S27 R3 静默病房</li>
-     *   <li>其余（ENTRY / NEST / CORE）→ LEGACY</li>
+     *   <li>{@code NEST} → S28 R5 环形祷告厅</li>
+     *   <li>其余（ENTRY / CORE）→ LEGACY</li>
      * </ul>
      */
     public static RoomKind forSite(TrialRun.Room site) {
@@ -71,13 +77,15 @@ public final class RoomPlan {
             case RELAY -> RoomKind.R1_OBSERVATION;
             case VAULT -> RoomKind.R2_POWER;
             case INFIRMARY -> RoomKind.R3_SILENT_WARD;
-            case ENTRY, NEST, CORE -> RoomKind.LEGACY;
+            case NEST -> RoomKind.R5_PRAYER_HALL;
+            case ENTRY, CORE -> RoomKind.LEGACY;
         };
     }
 
     public static boolean usesDevices(RoomKind kind) {
         return kind == RoomKind.R1_OBSERVATION || kind == RoomKind.R2_POWER
-                || kind == RoomKind.R3_SILENT_WARD;
+                || kind == RoomKind.R3_SILENT_WARD || kind == RoomKind.R5_PRAYER_HALL
+                || kind == RoomKind.EVENT_CHAMBER;
     }
 
     // ------------------------------------------------------------ 清场边界
@@ -200,24 +208,69 @@ public final class RoomPlan {
         return List.of(R3_PASSIVE_A, R3_PASSIVE_B);
     }
 
+    // ------------------------------------------------------------ R5 环形祷告厅冻结锚点
+
+    /** 内环半径；圆心 (0.5, 0.5)，玩家在外圈时触发理智侵蚀。 */
+    public static final double R5_INNER_RADIUS = 8.5D;
+    public static final int R5_EROSION_INTERVAL_TICKS = 20;
+    public static final double R5_EROSION_SANITY_STEP = 1.5D;
+
+    /** 三座内环祷告祭坛：脚底装置锚点在抬升圣坛 y=66。 */
+    public static final Anchor R5_ALTAR_NORTH = new Anchor(0, 66, -6, 2);
+    public static final Anchor R5_ALTAR_WEST = new Anchor(-5, 66, 3, 1);
+    public static final Anchor R5_ALTAR_EAST = new Anchor(5, 66, 3, 3);
+    public static final List<Anchor> R5_ALTARS = List.of(
+            R5_ALTAR_NORTH, R5_ALTAR_WEST, R5_ALTAR_EAST);
+
+    /** 两处内环一次性清心补给钵。 */
+    public static final Anchor R5_BASIN_WEST = new Anchor(-3, 66, -2, 1);
+    public static final Anchor R5_BASIN_EAST = new Anchor(3, 66, -2, 3);
+    public static final List<Anchor> R5_BASINS = List.of(R5_BASIN_WEST, R5_BASIN_EAST);
+
+    public static final Point R5_SUFFERER = new Point(0.5D, 66.0D, -2.5D);
+    public static final Point R5_OVERDRAFT = new Point(-3.5D, 66.0D, -4.5D);
+    public static final Point R5_ERODER_A = new Point(4.5D, 66.0D, -1.5D);
+    public static final Point R5_ERODER_B = new Point(-4.5D, 65.0D, 6.5D);
+
+    // ------------------------------------------------------------ EVENT_CHAMBER 冻结锚点
+
+    public static final Anchor EVENT_OPTION_2A = new Anchor(-4, 65, -2, 2);
+    public static final Anchor EVENT_OPTION_2B = new Anchor(4, 65, -2, 2);
+    public static final Anchor EVENT_OPTION_3A = new Anchor(-5, 65, -2, 2);
+    public static final Anchor EVENT_OPTION_3B = new Anchor(0, 65, -3, 2);
+    public static final Anchor EVENT_OPTION_3C = new Anchor(5, 65, -2, 2);
+    public static final Point EVENT_AMBUSH_POINT = new Point(0.5D, 65.0D, -6.5D);
+
     // ------------------------------------------------------------ Spec
 
     /**
      * 一次房间实例的不可变描述：站点 + 本局种子。
      * 种子决定 M12 拟态终端的真伪布局；同一 seed 必然得到同一布局。
      */
-    public record Spec(TrialRun.Room site, long seed) {
+    public record Spec(TrialRun.Room site, long seed, RoomKind kindOverride) {
         public Spec {
             Objects.requireNonNull(site, "site");
         }
 
+        public Spec(TrialRun.Room site, long seed) {
+            this(site, seed, null);
+        }
+
         public RoomKind kind() {
-            return forSite(site);
+            return kindOverride == null ? forSite(site) : kindOverride;
         }
     }
 
     public static Spec spec(TrialRun.Room site, long seed) {
         return new Spec(site, seed);
+    }
+
+    /**
+     * S28 事件房没有 TrialRun.Room 枚举站点（不得改 TrialRun）：site 仅作占位 NEST，
+     * 实际 RoomKind 显式覆盖为 EVENT_CHAMBER，seed 仍用于事件抽签。
+     */
+    public static Spec eventSpec(long seed) {
+        return new Spec(TrialRun.Room.NEST, seed, RoomKind.EVENT_CHAMBER);
     }
 
     // ------------------------------------------------------------ 确定性布局
@@ -258,6 +311,47 @@ public final class RoomPlan {
     }
 
     /**
+     * 调试房 {@code /ew debug room r5} 的固定示范 seed：在 0.75 进度下至少抽中一只
+     * 蚀理信徒→虚刃狂信徒的 10% 教学变体，方便直接验收两种 M6 行为。
+     */
+    public static long r5DebugSeed() {
+        long candidate = 0L;
+        while (r5Spawns(candidate, 0.75D).stream()
+                .noneMatch(spawn -> spawn.kind() == EnemyKind.M6_HOLLOW)) {
+            candidate++;
+        }
+        return candidate;
+    }
+
+    /**
+     * R5 默认波次（已按进度应用 S27 变体曲线）。两名 M6_ERODER 中最多替换一只，
+     * 至少留一只原版教学样本；M9 与 M4_OVERDRAFT 不参与变体。
+     */
+    public static List<Spawn> r5Spawns(long seed, double actProgress01) {
+        List<Spawn> base = spawns(RoomKind.R5_PRAYER_HALL);
+        List<EnemyKind> kinds = new java.util.ArrayList<>(base.size());
+        for (Spawn spawn : base) {
+            kinds.add(spawn.kind());
+        }
+        List<EnemyKind> resolved = EnemyProfile.applyVariantCurve(kinds, actProgress01, seed);
+        List<Spawn> out = new java.util.ArrayList<>(base.size());
+        for (int i = 0; i < base.size(); i++) {
+            out.add(new Spawn(resolved.get(i), base.get(i).at()));
+        }
+        return List.copyOf(out);
+    }
+
+    /** 事件房基础波次为空；LAST_CAST A 的半血伏击由 RoomRuntime 按选后效果临时生成。 */
+    public static List<Spawn> eventSpawns() {
+        return List.of();
+    }
+
+    /** 单 seed 重载：事件房基础波次永远为空，LAST_CAST A 的伏击由运行时按抉择临时生成。 */
+    public static List<Spawn> eventSpawns(long seed) {
+        return List.of();
+    }
+
+    /**
      * 房间内的 M12 终端锚点。R1 固定 1 台（真 / 拟态由 seed 决定）；
      * R2 固定 2 台且一定 1 真 1 拟态（哪边拟态由 seed 决定）。
      */
@@ -277,6 +371,7 @@ public final class RoomPlan {
             case R3_SILENT_WARD -> List.of(new TerminalAnchor(
                     R3_M12_TERMINAL.x(), R3_M12_TERMINAL.y(), R3_M12_TERMINAL.z(),
                     R3_M12_TERMINAL.facingOrdinal(), r3TerminalIsMimic(seed)));
+            case R5_PRAYER_HALL, EVENT_CHAMBER -> List.of();
             case LEGACY -> List.of();
         };
     }
@@ -306,6 +401,12 @@ public final class RoomPlan {
                     new Spawn(EnemyKind.M1_DISGUISED, R3_DISGUISED),
                     new Spawn(EnemyKind.M3_STRIKER, R3_STRIKER),
                     new Spawn(EnemyKind.M7_EMPTY_STRING, R3_EMPTY_STRING));
+            case R5_PRAYER_HALL -> List.of(
+                    new Spawn(EnemyKind.M9_SUFFERER, R5_SUFFERER),
+                    new Spawn(EnemyKind.M4_OVERDRAFT, R5_OVERDRAFT),
+                    new Spawn(EnemyKind.M6_ERODER, R5_ERODER_A),
+                    new Spawn(EnemyKind.M6_ERODER, R5_ERODER_B));
+            case EVENT_CHAMBER -> eventSpawns();
             case LEGACY -> List.of();
         };
     }
@@ -318,8 +419,7 @@ public final class RoomPlan {
         return switch (site) {
             case ENTRY -> List.of(new Point(-2.5D, 65.0D, -5.5D), new Point(3.5D, 65.0D, -5.5D));
             case INFIRMARY -> List.of(); // S27 起由 R3_SILENT_WARD 冻结刷怪点接管
-            case NEST -> List.of(new Point(-4.5D, 65.0D, -5.5D), new Point(-1.5D, 65.0D, -5.5D),
-                    new Point(2.5D, 65.0D, -5.5D), new Point(5.5D, 65.0D, -5.5D));
+            case NEST -> List.of(); // S28 起由 R5_PRAYER_HALL 冻结刷怪点接管
             case CORE -> List.of(new Point(0.5D, 65.0D, -5.5D));
             case RELAY, VAULT -> List.of();
         };

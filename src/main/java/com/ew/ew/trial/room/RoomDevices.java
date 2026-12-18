@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.trial.RunEventState;
 
 /**
  * S26.3 房间装置唯一状态机：观测装置 / 过载供能阵列 / M12 拟态终端。
@@ -40,7 +41,13 @@ public final class RoomDevices {
         R2_POWER_ARRAY,
         M12_TERMINAL,
         /** S27：R3 的模拟记录终端（3 台，永久可达，不占 M12 名额）。 */
-        R3_RECORD_TERMINAL
+        R3_RECORD_TERMINAL,
+        /** S28 R5 三座祷告祭坛。 */
+        R5_PRAYER_ALTAR,
+        /** S28 R5 两处一次性清心补给钵。 */
+        R5_INNER_BASIN,
+        /** S28 事件房 2/3 选一的选项终端。 */
+        EVENT_OPTION
     }
 
     public enum DeviceState {
@@ -58,7 +65,17 @@ public final class RoomDevices {
         /** S27：记录终端的初始可收集态。 */
         RECORD_UNREAD,
         /** S27：记录已收集（幂等，重复右键不计数）。 */
-        RECORD_COLLECTED
+        RECORD_COLLECTED,
+        /** S28：补给钵可交互。 */
+        BASIN_READY,
+        /** S28：补给钵已使用（幂等）。 */
+        BASIN_USED,
+        /** S28：事件选项可选。 */
+        EVENT_AVAILABLE,
+        /** S28：事件选项中选。 */
+        EVENT_CHOSEN,
+        /** S28：同房其余选项被锁。 */
+        EVENT_LOCKED
     }
 
     public enum Action {
@@ -134,8 +151,26 @@ public final class RoomDevices {
     /** 真终端一次性战术补给：+25 MP、+4 HP。 */
     public static final double SUPPLY_MANA = 25.0D;
     public static final float SUPPLY_HEALTH = 4.0F;
+    /** S28 R5 补给钵：+25 MP、+12 理智。 */
+    public static final double BASIN_MANA = 25.0D;
+    public static final double BASIN_SANITY = 12.0D;
+    /** S28 事件选项的最大右键距离。 */
+    public static final double EVENT_INTERACT_RANGE = 4.2D;
 
     private static final double EPS = 1.0E-9D;
+
+    /** S28 事件选项把 eventOrdinal(4bit) + optionIndex(4bit) 编进既有 visualFlags，不改协议。 */
+    public static int encodeEventOptionFlags(int eventOrdinal, int optionIndex) {
+        return ((eventOrdinal & 0xF) << 4) | (optionIndex & 0xF);
+    }
+
+    public static int decodeEventOrdinal(int visualFlags) {
+        return (visualFlags >>> 4) & 0xF;
+    }
+
+    public static int decodeEventOptionIndex(int visualFlags) {
+        return visualFlags & 0xF;
+    }
 
     // ------------------------------------------------------------ 对外事件
 
@@ -147,6 +182,19 @@ public final class RoomDevices {
     public record SupplyGrant(int deviceId, int playerId) {
     }
 
+    /** R5 一次性清心补给钵（由运行时落实为玩家 +25 MP / +12 理智）。 */
+    public record BasinGrant(int deviceId, int playerId) {
+    }
+
+    /**
+     * 事件房的一次性选择结果。
+     *
+     * @param eventOrdinal {@link RunEventState.EventKind#ordinal()}，网络包里不新增字段
+     * @param optionIndex  0-based 选项序号
+     */
+    public record EventSelection(int deviceId, int eventOrdinal, int optionIndex, int playerId) {
+    }
+
     /**
      * 一次 tick / 一次交互产生的外部效果。运行时不直接改状态，只消费本对象。
      * 字段默认值 = 无效果（0 / 空表 / -1）。
@@ -154,6 +202,8 @@ public final class RoomDevices {
     public static final class Events {
         private final List<Ambush> ambushes = new ArrayList<>();
         private final List<SupplyGrant> supplies = new ArrayList<>();
+        private final List<BasinGrant> basinGrants = new ArrayList<>();
+        private final List<EventSelection> eventSelections = new ArrayList<>();
         private final List<Integer> observationsCompleted = new ArrayList<>();
         private boolean allObservationDisabled;
         private boolean shatterDrainEnemyMana;
@@ -171,6 +221,14 @@ public final class RoomDevices {
 
         public List<Integer> observationsCompleted() {
             return Collections.unmodifiableList(observationsCompleted);
+        }
+
+        public List<BasinGrant> basinGrants() {
+            return Collections.unmodifiableList(basinGrants);
+        }
+
+        public List<EventSelection> eventSelections() {
+            return Collections.unmodifiableList(eventSelections);
         }
 
         /** 本 tick 所有 R1 观测装置首次全部进入 DISABLED（仅触发一次）。 */
@@ -198,7 +256,8 @@ public final class RoomDevices {
         }
 
         public boolean isEmpty() {
-            return ambushes.isEmpty() && supplies.isEmpty() && observationsCompleted.isEmpty()
+            return ambushes.isEmpty() && supplies.isEmpty() && basinGrants.isEmpty()
+                    && eventSelections.isEmpty() && observationsCompleted.isEmpty()
                     && !allObservationDisabled && !shatterDrainEnemyMana
                     && enemyManaPerEnemy == 0.0D && playerManaGrant == 0.0D;
         }
@@ -280,6 +339,8 @@ public final class RoomDevices {
             case R1_OBSERVATION -> r1(RoomPlan.r1TerminalIsMimic(spec.seed()));
             case R2_POWER -> r2(RoomPlan.r2WestTerminalIsMimic(spec.seed()));
             case R3_SILENT_WARD -> r3(RoomPlan.r3TerminalIsMimic(spec.seed()));
+            case R5_PRAYER_HALL -> r5();
+            case EVENT_CHAMBER -> event(RunEventState.EventKind.pickForSeed(spec.seed()));
             case LEGACY -> new RoomDevices(List.of());
         };
     }
@@ -345,6 +406,63 @@ public final class RoomDevices {
                 terminal.facingOrdinal(), m12Mimic, DeviceState.TERMINAL_IDLE, 0, 0.0D,
                 m12Mimic ? FLAG_ANOMALY_CUE : 0));
         return new RoomDevices(list);
+    }
+
+    /**
+     * S28 R5 环形祷告厅：id 0/1/2 三座祭坛（ACTIVE，20t 读条，永久 DISABLED），
+     * id 3/4 两处补给钵（BASIN_READY，一次性）。
+     */
+    public static RoomDevices r5() {
+        List<Device> list = new ArrayList<>(5);
+        for (int i = 0; i < RoomPlan.R5_ALTARS.size(); i++) {
+            RoomPlan.Anchor altar = RoomPlan.R5_ALTARS.get(i);
+            list.add(new Device(i, DeviceType.R5_PRAYER_ALTAR, altar.x(), altar.y(), altar.z(),
+                    altar.facingOrdinal(), false, DeviceState.ACTIVE, CHANNEL_TICKS, 0.0D, 0));
+        }
+        for (int i = 0; i < RoomPlan.R5_BASINS.size(); i++) {
+            RoomPlan.Anchor basin = RoomPlan.R5_BASINS.get(i);
+            list.add(new Device(3 + i, DeviceType.R5_INNER_BASIN, basin.x(), basin.y(), basin.z(),
+                    basin.facingOrdinal(), false, DeviceState.BASIN_READY, 0, 0.0D, 0));
+        }
+        return new RoomDevices(list);
+    }
+
+    /** 事件房选项工厂：按事件类型的 2 / 3 个冻结锚点生成，选项元数据编码在 visualFlags。 */
+    public static RoomDevices event(RunEventState.EventKind kind) {
+        Objects.requireNonNull(kind, "kind");
+        List<RoomPlan.Anchor> anchors = kind.optionCount() == 2
+                ? List.of(RoomPlan.EVENT_OPTION_2A, RoomPlan.EVENT_OPTION_2B)
+                : List.of(RoomPlan.EVENT_OPTION_3A, RoomPlan.EVENT_OPTION_3B,
+                RoomPlan.EVENT_OPTION_3C);
+        List<Device> list = new ArrayList<>(anchors.size());
+        for (int i = 0; i < anchors.size(); i++) {
+            RoomPlan.Anchor option = anchors.get(i);
+            list.add(new Device(i, DeviceType.EVENT_OPTION, option.x(), option.y(), option.z(),
+                    option.facingOrdinal(), false, DeviceState.EVENT_AVAILABLE, 0, 0.0D,
+                    encodeEventOptionFlags(kind.ordinal(), i)));
+        }
+        return new RoomDevices(list);
+    }
+
+    public static RoomDevices event(int eventOrdinal, int optionCount) {
+        RunEventState.EventKind kind = RunEventState.EventKind.byOrdinal(eventOrdinal);
+        if (kind == null) {
+            throw new IllegalArgumentException("unknown event ordinal " + eventOrdinal);
+        }
+        if (optionCount != kind.optionCount()) {
+            throw new IllegalArgumentException("optionCount " + optionCount
+                    + " does not match " + kind);
+        }
+        return event(kind);
+    }
+
+    /** 无 optionCount 的便捷重载：按 EventKind 冻结的选项数量生成。 */
+    public static RoomDevices event(int eventOrdinal) {
+        RunEventState.EventKind kind = RunEventState.EventKind.byOrdinal(eventOrdinal);
+        if (kind == null) {
+            throw new IllegalArgumentException("unknown event ordinal " + eventOrdinal);
+        }
+        return event(kind);
     }
 
     // ------------------------------------------------------------ 只读查询
@@ -433,6 +551,52 @@ public final class RoomDevices {
         return total > 0 && collected == total;
     }
 
+    public int totalPrayerAltars() {
+        int total = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R5_PRAYER_ALTAR) {
+                total++;
+            }
+        }
+        return total;
+    }
+
+    public int disruptedPrayerAltars() {
+        int count = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R5_PRAYER_ALTAR
+                    && d.state == DeviceState.DISABLED) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** 至少存在 1 座祷告祭坛且全部永久 DISABLED 才为 true。 */
+    public boolean allPrayerAltarsDisrupted() {
+        int total = 0;
+        int disrupted = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.R5_PRAYER_ALTAR) {
+                total++;
+                if (d.state == DeviceState.DISABLED) {
+                    disrupted++;
+                }
+            }
+        }
+        return total > 0 && disrupted == total;
+    }
+
+    /** 事件房是否已选出一项（任意 EVENT_CHOSEN）。 */
+    public boolean eventResolved() {
+        for (Device d : devices) {
+            if (d.type == DeviceType.EVENT_OPTION && d.state == DeviceState.EVENT_CHOSEN) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 只测观察用：内部真伪，绝不进 view。 */
     boolean isMimic(int deviceId) {
         Device d = find(deviceId);
@@ -460,6 +624,9 @@ public final class RoomDevices {
             case R2_POWER_ARRAY -> cyclePower(d, playerId, now);
             case M12_TERMINAL -> useTerminal(d, playerId, facingDot, now, events);
             case R3_RECORD_TERMINAL -> useRecordTerminal(d, playerId, distance, now);
+            case R5_PRAYER_ALTAR -> useObservation(d, playerId, distance, now);
+            case R5_INNER_BASIN -> useBasin(d, playerId, distance, now, events);
+            case EVENT_OPTION -> useEventOption(d, playerId, distance, now, events);
         }
         return events;
     }
@@ -531,7 +698,7 @@ public final class RoomDevices {
     public int interruptChannel(int playerId) {
         int count = 0;
         for (Device d : devices) {
-            if (d.type == DeviceType.R1_OBSERVATION
+            if ((d.type == DeviceType.R1_OBSERVATION || d.type == DeviceType.R5_PRAYER_ALTAR)
                     && d.state == DeviceState.CHANNELING
                     && d.targetEntityId == playerId) {
                 resetObservation(d, lastTick);
@@ -569,6 +736,52 @@ public final class RoomDevices {
         d.targetEntityId = playerId;
         d.interactionTicks = 1;
         d.durationTicks = 1;
+    }
+
+    // ---- S28 R5 补给钵 / 事件选项
+
+    private void useBasin(Device d, int playerId, double distance, long now, Events events) {
+        if (d.type != DeviceType.R5_INNER_BASIN || d.state != DeviceState.BASIN_READY) {
+            return;
+        }
+        if (!(distance >= 0.0D) || !Double.isFinite(distance)
+                || distance > CHANNEL_START_RANGE) {
+            return;
+        }
+        d.state = DeviceState.BASIN_USED;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.interactionTicks = 1;
+        d.durationTicks = 1;
+        events.basinGrants.add(new BasinGrant(d.id, playerId));
+    }
+
+    private void useEventOption(Device d, int playerId, double distance, long now, Events events) {
+        if (d.type != DeviceType.EVENT_OPTION || d.state != DeviceState.EVENT_AVAILABLE) {
+            return;
+        }
+        if (!(distance >= 0.0D) || !Double.isFinite(distance)
+                || distance > EVENT_INTERACT_RANGE) {
+            return;
+        }
+        int eventOrdinal = decodeEventOrdinal(d.visualFlags);
+        int optionIndex = decodeEventOptionIndex(d.visualFlags);
+        d.state = DeviceState.EVENT_CHOSEN;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.interactionTicks = 1;
+        d.durationTicks = 1;
+        for (Device other : devices) {
+            if (other != d && other.type == DeviceType.EVENT_OPTION
+                    && other.state == DeviceState.EVENT_AVAILABLE) {
+                other.state = DeviceState.EVENT_LOCKED;
+                other.stateStartTick = now;
+                other.targetEntityId = playerId;
+                other.interactionTicks = 0;
+                other.durationTicks = 0;
+            }
+        }
+        events.eventSelections.add(new EventSelection(d.id, eventOrdinal, optionIndex, playerId));
     }
 
     // ---- R2 四态
@@ -713,6 +926,10 @@ public final class RoomDevices {
                 case R3_RECORD_TERMINAL -> {
                     // 记录只由玩家右键即时变更；没有读条、衰减或自动收集。
                 }
+                case R5_PRAYER_ALTAR -> tickPrayerAltar(d, now, input);
+                case R5_INNER_BASIN, EVENT_OPTION -> {
+                    // 补给与事件选项只由玩家一次性右键结算。
+                }
             }
         }
         if (shatterPending) {
@@ -744,6 +961,24 @@ public final class RoomDevices {
             d.stateStartTick = now;
             d.targetEntityId = 0;
             events.observationsCompleted.add(d.id);
+        }
+    }
+
+    private void tickPrayerAltar(Device d, long now, TickInput input) {
+        if (d.state != DeviceState.CHANNELING) {
+            return;
+        }
+        double distance = input.channelDistance(d.id, d.targetEntityId);
+        if (!(distance >= 0.0D) || distance > CHANNEL_KEEP_RANGE) {
+            resetObservation(d, now);
+            return;
+        }
+        d.interactionTicks++;
+        if (d.interactionTicks >= CHANNEL_TICKS) {
+            d.interactionTicks = CHANNEL_TICKS;
+            d.state = DeviceState.DISABLED;
+            d.stateStartTick = now;
+            d.targetEntityId = 0;
         }
     }
 

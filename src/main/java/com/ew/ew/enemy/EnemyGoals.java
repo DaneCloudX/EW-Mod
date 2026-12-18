@@ -2,11 +2,13 @@ package com.ew.ew.enemy;
 
 import com.ew.ew.enemy.EnemyProfile.CombatPose;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.player.PlayerStats;
 import com.ew.ew.system.EWSounds;
 
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
@@ -170,8 +172,11 @@ public final class EnemyGoals {
                 case M13_WARDEN -> tickWarden(target);
                 case M3_STRIKER -> tickStriker(target);
                 case PASSIVE_PATIENT -> tickPatient();
+                case M6_ERODER -> tickEroder(target);
+                case M6_HOLLOW -> tickHollow(target);
+                case M9_SUFFERER -> tickSufferer(target);
                 default -> {
-                    // 无动作的种类会落到这里（目前十二种都已覆盖）。
+                    // 无动作的种类会落到这里（目前十五种都已覆盖）。
                 }
             }
         }
@@ -276,10 +281,12 @@ public final class EnemyGoals {
             mob.setYBodyRot(yaw);
         }
 
-        private void hit(LivingEntity target, double damage, double knockback) {
+        private boolean hit(LivingEntity target, double damage, double knockback) {
+            boolean connected = false;
             if (this.mob.level() instanceof ServerLevel server) {
                 if (target.hurtServer(server, server.damageSources().mobAttack(this.mob),
                         (float) damage)) {
+                    connected = true;
                     double dx = target.getX() - this.mob.getX();
                     double dz = target.getZ() - this.mob.getZ();
                     double len = Math.hypot(dx, dz);
@@ -290,6 +297,7 @@ public final class EnemyGoals {
                 }
             }
             this.mob.setLastHurtMob(target);
+            return connected;
         }
 
         // -------------------------------------------------------- 1. FERAL
@@ -726,6 +734,178 @@ public final class EnemyGoals {
             } else {
                 this.mob.getNavigation().stop();
             }
+        }
+
+        // -------------------------------------------------------- 6.4 S28 M6 / M9
+
+        /**
+         * M6_ERODER：低垂镰刀稳健追击；2.45 格且夹角 <=55° 才进入 14t 前摇。
+         * 前 10t 微转 6°/t、后 4t 锁向，命中额外扣 8 点理智。
+         */
+        private void tickEroder(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
+            this.mob.setSlashWindup(false);
+
+            if (brain.pose() == CombatPose.ERODER_SLASH) {
+                this.mob.getNavigation().stop();
+                this.mob.setTelegraphing(true);
+                if (brain.poseTicks() <= 10) {
+                    rotateBodyTowards(this.mob, target, 6.0F);
+                } else {
+                    this.mob.getLookControl().setLookAt(target, 18.0F, 20.0F);
+                }
+                if (brain.windupFinished(p.windupTicks())) {
+                    this.mob.setTelegraphing(false);
+                    brain.setPose(CombatPose.ERODER_STALK);
+                    brain.setAttackCooldown(p.cooldownTicks());
+                    this.mob.swing(InteractionHand.MAIN_HAND);
+                    double dx = target.getX() - this.mob.getX();
+                    double dz = target.getZ() - this.mob.getZ();
+                    boolean connected = EnemyBrain.inSector(dx, dz,
+                            Math.toRadians(this.mob.yBodyRot), p.reach(), Math.toRadians(60.0D))
+                            && hit(target, p.attackDamage(), 0.25D);
+                    if (connected && target instanceof ServerPlayer player) {
+                        PlayerStats.addSanity(player, -8.0D);
+                        this.mob.enemySound(SoundEvents.SOUL_ESCAPE.value(), 0.55F, 0.62F);
+                    }
+                    this.mob.enemySound(SoundEvents.PLAYER_ATTACK_SWEEP, 0.72F, 0.90F);
+                }
+                return;
+            }
+
+            this.mob.setTelegraphing(false);
+            if (brain.pose() != CombatPose.ERODER_STALK) {
+                brain.setPose(CombatPose.ERODER_STALK);
+            }
+            rotateBodyTowards(this.mob, target, 12.0F);
+            this.mob.getLookControl().setLookAt(target, 30.0F, 30.0F);
+            if (brain.attackCooldown() > 0) {
+                this.mob.getNavigation().stop();
+                return;
+            }
+            double d = dist(target);
+            double off = angleOff(this.mob, target);
+            if (d <= p.triggerRange() && off <= 55.0D) {
+                brain.forcePose(CombatPose.ERODER_SLASH);
+                this.mob.setTelegraphing(true);
+                this.mob.getNavigation().stop();
+                this.mob.enemySound(SoundEvents.ANVIL_PLACE, 0.32F, 1.65F);
+            } else if (d > p.reach() * 0.85D) {
+                chase(target, 1.0D, 4);
+            } else {
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        /**
+         * M6_HOLLOW：高举镰刀靠近；2.75 格且夹角 <=60° 起手立刻断裂音，
+         * 16t 前摇（10t 微转 5°/t、后 6t 锁向），±80° / 3.2 格重斩 11.0 + 0.55 击退，不扣理智。
+         */
+        private void tickHollow(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            EnemyProfile.Entry p = profile();
+            this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
+            this.mob.setSlashWindup(false);
+
+            if (brain.pose() == CombatPose.HOLLOW_CLEAVE) {
+                this.mob.getNavigation().stop();
+                this.mob.setTelegraphing(true);
+                if (brain.poseTicks() <= 10) {
+                    rotateBodyTowards(this.mob, target, 5.0F);
+                } else {
+                    this.mob.getLookControl().setLookAt(target, 18.0F, 18.0F);
+                }
+                if (brain.windupFinished(p.windupTicks())) {
+                    this.mob.setTelegraphing(false);
+                    brain.setPose(CombatPose.HOLLOW_CARRY);
+                    brain.setAttackCooldown(p.cooldownTicks());
+                    this.mob.swing(InteractionHand.MAIN_HAND);
+                    double dx = target.getX() - this.mob.getX();
+                    double dz = target.getZ() - this.mob.getZ();
+                    if (EnemyBrain.inSector(dx, dz, Math.toRadians(this.mob.yBodyRot),
+                            p.reach(), Math.toRadians(80.0D))) {
+                        hit(target, p.attackDamage(), 0.55D);
+                    }
+                    this.mob.enemySound(SoundEvents.PLAYER_ATTACK_SWEEP, 0.95F, 0.65F);
+                }
+                return;
+            }
+
+            this.mob.setTelegraphing(false);
+            if (brain.pose() != CombatPose.HOLLOW_CARRY) {
+                brain.setPose(CombatPose.HOLLOW_CARRY);
+            }
+            this.mob.getLookControl().setLookAt(target, 30.0F, 30.0F);
+            if (brain.attackCooldown() > 0) {
+                this.mob.getNavigation().stop();
+                return;
+            }
+            rotateBodyTowards(this.mob, target, 18.0F);
+            double d = dist(target);
+            double off = angleOff(this.mob, target);
+            if (d <= p.triggerRange() && off <= 60.0D) {
+                brain.forcePose(CombatPose.HOLLOW_CLEAVE);
+                this.mob.setTelegraphing(true);
+                this.mob.getNavigation().stop();
+                this.mob.enemySound(SoundEvents.GLASS_BREAK, 0.85F, 1.45F);
+            } else if (d > p.reach() * 0.85D) {
+                chase(target, 1.0D, 4);
+            } else {
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        /**
+         * M9 受难者永不攻击：保持 6.5..10.5 格游走，并尽量不离开绑定施法体 12 格。
+         * 真正的供能丝由 TrialHumanoid#tickSuffererLinks 用 suffererBoard 推进。
+         */
+        private void tickSufferer(LivingEntity target) {
+            this.mob.setHyperArmor(false);
+            this.mob.setGuarding(false);
+            this.mob.setTelegraphing(false);
+            this.mob.setSlashWindup(false);
+            this.mob.brain().setPose(CombatPose.SUFFERER_CHANNEL);
+            this.mob.getLookControl().setLookAt(target, 24.0F, 18.0F);
+            if (this.repathIn > 0) {
+                this.repathIn--;
+                return;
+            }
+            this.repathIn = 5;
+            double d = dist(target);
+            TrialHumanoid bound = null;
+            EnemyLinks.Link link = this.mob.supportLinks().linkA();
+            if (link != null && this.mob.level().getEntity(link.entityId()) instanceof TrialHumanoid caster
+                    && caster.isAlive()) {
+                bound = caster;
+            }
+            double boundDist = bound == null ? 0.0D : Math.sqrt(this.mob.distanceToSqr(bound));
+            if (bound != null && boundDist > 12.0D) {
+                this.mob.getNavigation().moveTo(bound, 1.0D);
+                return;
+            }
+            if (d < 6.5D) {
+                Vec3 away = this.mob.position().subtract(target.position());
+                if (away.lengthSqr() < 1.0E-4D) {
+                    away = new Vec3(1.0D, 0.0D, 0.0D);
+                }
+                away = away.normalize().scale(6.0D);
+                this.mob.getNavigation().moveTo(this.mob.getX() + away.x, this.mob.getY(),
+                        this.mob.getZ() + away.z, 1.15D);
+                return;
+            }
+            if (d > 10.5D) {
+                this.mob.getNavigation().moveTo(target, 0.95D);
+                return;
+            }
+            if (bound != null && boundDist > 10.0D) {
+                this.mob.getNavigation().moveTo(bound, 0.80D);
+                return;
+            }
+            this.mob.getNavigation().stop();
         }
 
         // -------------------------------------------------------- 6.5 S27 M13 长剑监察体

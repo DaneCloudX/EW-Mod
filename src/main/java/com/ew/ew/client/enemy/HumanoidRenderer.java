@@ -42,6 +42,9 @@ public final class HumanoidRenderer
     private static final Identifier WARDEN = texture("trial_warden");
     private static final Identifier STRIKER = texture("trial_striker");
     private static final Identifier PATIENT = texture("trial_patient");
+    private static final Identifier ERODER = texture("trial_eroder");
+    private static final Identifier HOLLOW = texture("trial_hollow");
+    private static final Identifier SUFFERER = texture("trial_sufferer");
 
     public HumanoidRenderer(EntityRendererProvider.Context context) {
         super(context, new HumanoidModel(context.bakeLayer(HumanoidModel.LAYER_LOCATION)), 0.52F);
@@ -108,6 +111,9 @@ public final class HumanoidRenderer
             case M13_WARDEN -> WARDEN;
             case M3_STRIKER -> STRIKER;
             case PASSIVE_PATIENT -> PATIENT;
+            case M6_ERODER -> ERODER;
+            case M6_HOLLOW -> HOLLOW;
+            case M9_SUFFERER -> SUFFERER;
             default -> RELC;
         };
     }

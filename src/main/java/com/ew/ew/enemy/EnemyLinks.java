@@ -62,6 +62,14 @@ public final class EnemyLinks {
     public static final double MANA_PER_SECOND = 30.0D;
     /** 回蓝：每 tick 1.5 MP（20 tick/s）。 */
     public static final double MANA_PER_TICK = MANA_PER_SECOND / 20.0D;
+    /** S28 M9 受难者单束供能距离。 */
+    public static final double SUFFERER_MAX_DISTANCE = 14.0D;
+    /** S28 M9 每秒供能 50 MP。 */
+    public static final double SUFFERER_MANA_PER_SECOND = 50.0D;
+    /** S28 M9 每 tick 供能 2.5 MP。 */
+    public static final double SUFFERER_MANA_PER_TICK = SUFFERER_MANA_PER_SECOND / 20.0D;
+    /** S28 断链抽干 MP 后对施法体的理智冲击 35 点。 */
+    public static final double SUFFERER_BACKLASH_SANITY_LOSS = 35.0D;
 
     /**
      * 候选目标快照（纯数值）。
@@ -111,10 +119,10 @@ public final class EnemyLinks {
         return candidate.kind() == EnemyKind.M4_CASTER || candidate.kind() == EnemyKind.M4_OVERDRAFT;
     }
 
-    private static boolean inRange(Candidate candidate) {
+    private static boolean inRange(Candidate candidate, double maxDistance) {
         return Double.isFinite(candidate.distance())
                 && candidate.distance() >= 0.0D
-                && candidate.distance() <= MAX_DISTANCE;
+                && candidate.distance() <= maxDistance;
     }
 
     // ---------------------------------------------------------------- 效果（同类不叠加）
@@ -144,6 +152,11 @@ public final class EnemyLinks {
         return MANA_PER_TICK;
     }
 
+    /** S28 M9 同类供能丝不叠加：任意正条数都只给一份 2.5 MP/t。 */
+    public static double suffererManaPerTick(int suffererManaLinkCount) {
+        return suffererManaLinkCount > 0 ? SUFFERER_MANA_PER_TICK : 0.0D;
+    }
+
     // ---------------------------------------------------------------- 每只 M5 的连接板
 
     private static final class Slot {
@@ -166,6 +179,32 @@ public final class EnemyLinks {
         private Slot a;
         private Slot b;
         private int recovery;
+        private final int maxLinks;
+        private final boolean allowShield;
+        private final double maxDistance;
+        private final int hiddenBreakTicks;
+        private final boolean suffererMode;
+
+        public Board() {
+            this(MAX_LINKS, true, MAX_DISTANCE, HIDDEN_BREAK_TICKS, false);
+        }
+
+        private Board(int maxLinks, boolean allowShield, double maxDistance,
+                      int hiddenBreakTicks, boolean suffererMode) {
+            this.maxLinks = maxLinks;
+            this.allowShield = allowShield;
+            this.maxDistance = maxDistance;
+            this.hiddenBreakTicks = hiddenBreakTicks;
+            this.suffererMode = suffererMode;
+        }
+
+        /**
+         * S28：M9 受难者的单束供能板。maxLinks=1、禁盾、14 格内且当 tick 有视线才维持；
+         * 受击不会触发 M5 的 40t 断链冷却。
+         */
+        public static Board suffererBoard() {
+            return new Board(1, false, SUFFERER_MAX_DISTANCE, 1, true);
+        }
 
         public int recoveryTicks() {
             return recovery;
@@ -212,6 +251,10 @@ public final class EnemyLinks {
          */
         public boolean onDamaged() {
             boolean had = a != null || b != null;
+            if (this.suffererMode) {
+                // 受难者供能丝独立于 M5 的圣典体系：受击不断、不进入 40t 冷却。
+                return had;
+            }
             a = null;
             b = null;
             recovery = RECOVERY_TICKS;
@@ -238,7 +281,7 @@ public final class EnemyLinks {
                 a = b;
                 b = null;
             }
-            int free = (a == null ? 1 : 0) + (b == null ? 1 : 0);
+            int free = this.maxLinks - (a == null ? 0 : 1) - (b == null ? 0 : 1);
             if (free == 0) {
                 return;
             }
@@ -260,10 +303,10 @@ public final class EnemyLinks {
                 if (candidate == null || linked.contains(candidate.entityId())) {
                     continue;
                 }
-                if (!inRange(candidate) || !candidate.hasLineOfSight()) {
+                if (!inRangeForBoard(candidate) || !candidate.hasLineOfSight()) {
                     continue;
                 }
-                if (shieldEligible(candidate)) {
+                if (this.allowShield && shieldEligible(candidate)) {
                     shields.add(candidate);
                 } else if (manaEligible(candidate)) {
                     manas.add(candidate);
@@ -278,7 +321,7 @@ public final class EnemyLinks {
             // 3. 优先级：先保体系完整（若还没有护盾 → 最近近战；若还没有回蓝 → 最近施法者），
             //    空槽再按距离补更多护盾 / 回蓝。最多 2 个不同目标。
             List<Candidate> order = new ArrayList<>();
-            if (!hasShield && !shields.isEmpty()) {
+            if (this.allowShield && !hasShield && !shields.isEmpty()) {
                 order.add(shields.get(0));
             }
             if (!hasMana && !manas.isEmpty()) {
@@ -313,7 +356,7 @@ public final class EnemyLinks {
             }
         }
 
-        private static Slot refresh(Slot slot, List<Candidate> list) {
+        private Slot refresh(Slot slot, List<Candidate> list) {
             if (slot == null) {
                 return null;
             }
@@ -328,20 +371,24 @@ public final class EnemyLinks {
                 return null;
             }
             boolean stillEligible = slot.type == LinkType.SHIELD
-                    ? shieldEligible(found)
+                    ? this.allowShield && shieldEligible(found)
                     : manaEligible(found);
-            if (!stillEligible || !inRange(found)) {
+            if (!stillEligible || !inRangeForBoard(found)) {
                 return null;
             }
             if (found.hasLineOfSight()) {
                 slot.hiddenTicks = 0;
             } else {
                 slot.hiddenTicks++;
-                if (slot.hiddenTicks >= HIDDEN_BREAK_TICKS) {
+                if (slot.hiddenTicks >= this.hiddenBreakTicks) {
                     return null;
                 }
             }
             return slot;
+        }
+
+        private boolean inRangeForBoard(Candidate candidate) {
+            return inRange(candidate, this.maxDistance);
         }
     }
 }

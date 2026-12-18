@@ -148,6 +148,8 @@ public class TrialHumanoid extends Monster {
     private BiConsumer<ServerPlayer, TrialHumanoid> passiveHarmedHandler;
     /** 回蓝光丝去重：同一 gameTime 只让第一只 M5 的 addMana 生效。 */
     private long lastSupportManaTick = Long.MIN_VALUE;
+    /** S28：M9 受难者供能去重；与 M5 的 1.5 MP/t 通道分开，互不吞掉。 */
+    private long lastSuffererManaTick = Long.MIN_VALUE;
 
     public TrialHumanoid(EntityType<? extends TrialHumanoid> type, Level level) {
         super(type, level);
@@ -406,13 +408,15 @@ public class TrialHumanoid extends Monster {
         if (!this.level().isClientSide()) {
             this.brain.setKind(kind);
             this.vitals = EnemyVitals.forProfile(EnemyProfile.of(kind));
-            this.supportLinks = new EnemyLinks.Board();
+            this.supportLinks = kind == EnemyKind.M9_SUFFERER
+                    ? EnemyLinks.Board.suffererBoard() : new EnemyLinks.Board();
             this.archerLock = new EnemyLock(kind == EnemyKind.M7_EMPTY_STRING
                     ? EnemyLock.DEFAULT_CONFIG.withEmptyStringVariant(true)
                     : EnemyLock.DEFAULT_CONFIG);
             this.lockDecaying = false;
             this.lastLockFeintPulseTick = 0;
             this.lastSupportManaTick = Long.MIN_VALUE;
+            this.lastSuffererManaTick = Long.MIN_VALUE;
             if (this.getHealth() > this.getMaxHealth()) {
                 this.setHealth(this.getMaxHealth());
             }
@@ -459,11 +463,7 @@ public class TrialHumanoid extends Monster {
 
     /** 拟态体初始显示名：未显形前分别伪装成静默病患 / 观测长弓手，不靠头顶名牌提前剧透。 */
     public static Component initialDisplayName(EnemyKind kind) {
-        EnemyKind shown = switch (kind) {
-            case M1_DISGUISED -> EnemyKind.PASSIVE_PATIENT;
-            case M7_EMPTY_STRING -> EnemyKind.M7_ARCHER;
-            default -> kind;
-        };
+        EnemyKind shown = EnemyProfile.displayKind(kind);
         return Component.translatable("entity.ew.trial_humanoid." + shown.id());
     }
 
@@ -489,6 +489,8 @@ public class TrialHumanoid extends Monster {
             case M7_ARCHER, M7_EMPTY_STRING -> new ItemStack(Items.BOW);
             case M13_WARDEN, M3_STRIKER -> new ItemStack(Items.IRON_SWORD);
             case PASSIVE_PATIENT -> ItemStack.EMPTY;
+            case M6_ERODER, M6_HOLLOW -> new ItemStack(Items.IRON_HOE);
+            case M9_SUFFERER -> ItemStack.EMPTY;
             default -> new ItemStack(Items.IRON_SWORD);
         };
     }
@@ -655,6 +657,8 @@ public class TrialHumanoid extends Monster {
             tickSupportLinks(level);
         } else if (kind == EnemyKind.M7_ARCHER || kind == EnemyKind.M7_EMPTY_STRING) {
             tickArcherLock(level);
+        } else if (kind == EnemyKind.M9_SUFFERER) {
+            tickSuffererLinks(level);
         }
     }
 
@@ -726,6 +730,91 @@ public class TrialHumanoid extends Monster {
         }
         this.lastSupportManaTick = gameTime;
         this.vitals.addMana(amount);
+    }
+
+    /**
+     * S28 M9 受难者的单束供能采样：只找 14 格内、有视线、manaEligible 的 M4 施法体，
+     * 经 suffererBoard（maxLinks=1 / 禁盾）裁定后立即 +2.5 MP/t。
+     * 与 M5 共用 A 槽同步字段，零新增同步字段。
+     */
+    private void tickSuffererLinks(ServerLevel level) {
+        List<EnemyLinks.Candidate> candidates = new ArrayList<>();
+        for (TrialHumanoid other : level.getEntitiesOfClass(TrialHumanoid.class,
+                this.getBoundingBox().inflate(EnemyLinks.SUFFERER_MAX_DISTANCE + 4.0D),
+                this::isFeralCandidate)) {
+            if (other == this) {
+                continue;
+            }
+            EnemyKind otherKind = other.getKind();
+            candidates.add(new EnemyLinks.Candidate(other.getId(), otherKind,
+                    Math.sqrt(this.distanceToSqr(other)), this.hasLineOfSight(other),
+                    EnemyProfile.of(otherKind).manaMax(), other.isMutated()));
+        }
+        this.supportLinks.tick(candidates);
+        int manaLinkCount = 0;
+        for (EnemyLinks.Link link : this.supportLinks.links()) {
+            if (link.type() == EnemyLinks.LinkType.MANA) {
+                manaLinkCount++;
+            }
+        }
+        double grant = EnemyLinks.suffererManaPerTick(manaLinkCount);
+        long now = level.getGameTime();
+        for (EnemyLinks.Link link : this.supportLinks.links()) {
+            if (link.type() != EnemyLinks.LinkType.MANA) {
+                continue;
+            }
+            if (level.getEntity(link.entityId()) instanceof TrialHumanoid target) {
+                target.receiveSuffererMana(now, grant);
+            }
+        }
+        publishLinks();
+    }
+
+    /** M9 专用的 +2.5 MP/t 通道，与 M5 回蓝去重互不影响。 */
+    public void receiveSuffererMana(long gameTime, double amount) {
+        if (this.vitals.manaMax() <= 0.0D || amount <= 0.0D) {
+            return;
+        }
+        if (this.lastSuffererManaTick == gameTime) {
+            return;
+        }
+        this.lastSuffererManaTick = gameTime;
+        this.vitals.addMana(amount);
+    }
+
+    /**
+     * S28 M9 断链反噬（由 M9 的 die 或单测调用）：抽干 MP → -35 理智 → 播玻璃 /
+     * 重生锚枯竭音 → 理智归零时原地 mutateToFeralInPlace（绝不 setKind，保血量比例）。
+     *
+     * @return true = 本次反噬把目标理智打空并触发了原地异化
+     */
+    public boolean applySuffererBacklash() {
+        if (this.isMutated()) {
+            return false;
+        }
+        this.vitals.drainMana(this.vitals.mana());
+        boolean collapsed = this.vitals.applyBacklashSanityLoss(
+                EnemyLinks.SUFFERER_BACKLASH_SANITY_LOSS);
+        this.enemySound(SoundEvents.GLASS_BREAK, 0.9F, 0.78F);
+        this.enemySound(SoundEvents.RESPAWN_ANCHOR_DEPLETE.value(), 0.85F, 0.65F);
+        if (collapsed) {
+            this.mutateToFeralInPlace();
+        }
+        publishBrain();
+        return collapsed;
+    }
+
+    @Override
+    public void die(DamageSource source) {
+        if (!this.level().isClientSide() && this.getKind() == EnemyKind.M9_SUFFERER) {
+            EnemyLinks.Link link = this.supportLinks.linkA();
+            if (link != null && link.type() == EnemyLinks.LinkType.MANA
+                    && this.level().getEntity(link.entityId()) instanceof TrialHumanoid target
+                    && target.isAlive() && !target.isMutated()) {
+                target.applySuffererBacklash();
+            }
+        }
+        super.die(source);
     }
 
     /**

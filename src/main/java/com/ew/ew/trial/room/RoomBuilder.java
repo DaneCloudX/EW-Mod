@@ -44,6 +44,8 @@ public final class RoomBuilder {
             case R1_OBSERVATION -> buildObservationHall(level);
             case R2_POWER -> buildPowerChamber(level);
             case R3_SILENT_WARD -> buildSilentWard(level);
+            case R5_PRAYER_HALL -> buildPrayerHall(level);
+            case EVENT_CHAMBER -> buildEventChamber(level);
             case LEGACY -> {
                 // LEGACY 的站点陈设由 Trials.layoutLegacy 接管；这里已搭好统一 31×31×15 科技外壳。
             }
@@ -70,6 +72,9 @@ public final class RoomBuilder {
             case R2_POWER_ARRAY -> refreshPowerArray(level, device);
             case M12_TERMINAL -> refreshTerminal(level, device);
             case R3_RECORD_TERMINAL -> refreshRecordTerminal(level, device);
+            case R5_PRAYER_ALTAR -> refreshPrayerAltar(level, device);
+            case R5_INNER_BASIN -> refreshInnerBasin(level, device);
+            case EVENT_OPTION -> refreshEventOption(level, device);
         }
     }
 
@@ -676,6 +681,164 @@ public final class RoomBuilder {
         setStair(level, headX, 66, z, Direction.WEST, Half.BOTTOM, Blocks.QUARTZ_STAIRS);
     }
 
+    // ================================================================ R5 · 环形祷告厅（31×31×15）
+
+    /**
+     * R5 环形祷告厅：深板岩外环侵蚀回廊 + 氧化铜拱肋 + 抬升方解石内环圣坛（r≤7.35，脚踏 y=66）+
+     * 8.5 格地面清晰同心界环 + 四向 5 格宽阶梯；严守零常驻红橙/紫灯规范。
+     */
+    private static void buildPrayerHall(ServerLevel level) {
+        // 1. 地面同心环铺装（y=64）+ 内环抬升圣坛（y=65，精确覆盖三祭坛、双补给钵与内环出生点）
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 14; z++) {
+                double r = Math.hypot((x + 0.5D) - 0.5D, (z + 0.5D) - 0.5D);
+                if (r <= 7.35D) {
+                    // 内环圣坛（实心方解石 / 平滑石英 + 中央氧化铜罗盘纹）
+                    set(level, x, 64, z, Blocks.POLISHED_DEEPSLATE);
+                    boolean axis = Math.abs(x) <= 1 || Math.abs(z) <= 1;
+                    boolean ring = r >= 6.45D;
+                    boolean center = r <= 1.8D;
+                    Block dais;
+                    if (center) {
+                        dais = r <= 0.8D ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.CALCITE;
+                    } else if (ring) {
+                        dais = Blocks.POLISHED_DEEPSLATE;
+                    } else if (axis) {
+                        dais = Blocks.SMOOTH_QUARTZ;
+                    } else {
+                        dais = ((x + z) & 1) == 0 ? Blocks.CALCITE : Blocks.LIGHT_GRAY_CONCRETE;
+                    }
+                    set(level, x, 65, z, dais);
+                } else if (r <= 9.15D) {
+                    // 8.5 格安全界环：方解石与氧化铜交替镶边，肉眼一眼分辨外环侵蚀线
+                    boolean exactBorder = Math.abs(r - RoomPlan.R5_INNER_RADIUS) <= 0.45D;
+                    set(level, x, 64, z, exactBorder
+                            ? (((x + z) & 1) == 0 ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.CALCITE)
+                            : Blocks.DEEPSLATE_BRICKS);
+                } else {
+                    // 外环侵蚀走廊：沉郁深板岩砖与细微同心石纹
+                    boolean band = Math.abs(r - 12.0D) <= 0.55D;
+                    set(level, x, 64, z, band ? Blocks.POLISHED_DEEPSLATE : Blocks.DEEPSLATE_TILES);
+                }
+            }
+        }
+
+        // 2. 四向 5 格宽圣坛台阶（位于 r≈7..8，绝不触碰 (-5, 65, 6) 的外环蚀理信徒）
+        for (int s = -2; s <= 2; s++) {
+            setStair(level, s, 65, 7, Direction.NORTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, s, 65, -7, Direction.SOUTH, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, -7, 65, s, Direction.EAST, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+            setStair(level, 7, 65, s, Direction.WEST, Half.BOTTOM, Blocks.POLISHED_DEEPSLATE_STAIRS);
+        }
+
+        // 3. 四座对角高柱（(±7, 65..74, ±7)，距圆心 9.9 格，提供外环掩体并支撑拱顶）
+        for (int sx : new int[]{-7, 7}) {
+            for (int sz : new int[]{-7, 7}) {
+                for (int y = 65; y <= 74; y++) {
+                    Block b = (y == 65 || y == 74) ? Blocks.CHISELED_DEEPSLATE
+                            : (y == 70 ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.DEEPSLATE_BRICKS);
+                    set(level, sx, y, sz, b);
+                }
+                set(level, sx, 75, sz, Blocks.SMOOTH_QUARTZ);
+            }
+        }
+
+        // 4. 外环壁柱与氧化铜高空环形拱肋（y=75..77，中空留出中央冷白天光穹眼）
+        for (int k = -12; k <= 12; k += 6) {
+            for (int y = 65; y <= 75; y++) {
+                Block rib = (y % 4 == 0) ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE;
+                set(level, -14, y, k, rib);
+                set(level, 14, y, k, rib);
+                if (Math.abs(k) > 5) {
+                    set(level, k, y, -14, rib);
+                    set(level, k, y, 14, rib);
+                }
+            }
+        }
+        // 高空环形氧化铜穹顶圈（y=76）+ 中央冷白穹眼（y=77）
+        for (int x = -10; x <= 10; x++) {
+            for (int z = -10; z <= 10; z++) {
+                double r = Math.hypot(x, z);
+                if (r >= 7.2D && r <= 8.8D) {
+                    set(level, x, 76, z, Blocks.WAXED_OXIDIZED_CUT_COPPER);
+                } else if (r <= 2.6D) {
+                    set(level, x, 77, z, r <= 1.5D ? Blocks.SEA_LANTERN : Blocks.CALCITE);
+                }
+            }
+        }
+        // 四条穹顶辐射梁连接四根对角高柱到中央穹顶圈
+        for (int step = 7; step <= 13; step++) {
+            set(level, -step, 76, 0, Blocks.DEEPSLATE_BRICKS);
+            set(level, step, 76, 0, Blocks.DEEPSLATE_BRICKS);
+            set(level, 0, 76, -step, Blocks.DEEPSLATE_BRICKS);
+            set(level, 0, 76, step, Blocks.DEEPSLATE_BRICKS);
+        }
+    }
+
+    // ================================================================ S28 极简世界观事件室（31×31×15）
+
+    /**
+     * 极简世界观事件转场室：静谧方解石与深板岩观测长廊、两侧玻璃监测壁龛与开阔中央抉择台，
+     * 留足无障碍走位空地支持「最后一次施法」A 选项半血异化体突袭战；零常驻红橙/紫灯。
+     */
+    private static void buildEventChamber(ServerLevel level) {
+        // 1. 地面仪式感中轴与对称抉择地坪（y=64，保持全平零磕绊）
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 14; z++) {
+                boolean aisle = Math.abs(x) <= 2 && z >= -6 && z <= 13;
+                boolean terrace = Math.abs(x) <= 7 && z >= -5 && z <= 1;
+                boolean border = (Math.abs(x) == 8 && z >= -6 && z <= 2)
+                        || ((z == -6 || z == 2) && Math.abs(x) <= 8);
+                Block floor;
+                if (terrace) {
+                    floor = ((x + z) & 1) == 0 ? Blocks.CALCITE : Blocks.SMOOTH_QUARTZ;
+                } else if (border) {
+                    floor = Blocks.WAXED_OXIDIZED_CUT_COPPER;
+                } else if (aisle) {
+                    floor = Math.abs(x) == 2 ? Blocks.POLISHED_DEEPSLATE : Blocks.LIGHT_GRAY_CONCRETE;
+                } else {
+                    floor = Blocks.DEEPSLATE_TILES;
+                }
+                set(level, x, 64, z, floor);
+            }
+        }
+
+        // 2. 东西两侧静谧 Tale 观测玻璃壁龛（x=±12..±14，绝不遮挡中央走位）
+        for (int side : new int[]{-1, 1}) {
+            int glassX = side * 12;
+            int backX = side * 14;
+            for (int z = -7; z <= 5; z++) {
+                boolean frame = (z == -7 || z == -1 || z == 5);
+                for (int y = 65; y <= 70; y++) {
+                    if (frame || y == 65 || y == 70) {
+                        set(level, glassX, y, z, y == 65 ? Blocks.POLISHED_DEEPSLATE : Blocks.SMOOTH_QUARTZ);
+                    } else {
+                        setRaw(level, glassX, y, z, Blocks.LIGHT_GRAY_STAINED_GLASS_PANE.defaultBlockState());
+                    }
+                }
+                // 壁龛内冷白服务器与低矮铜管陈设
+                set(level, backX, 65, z, Blocks.DEEPSLATE_BRICKS);
+                if (Math.abs(z) % 3 == 1) {
+                    set(level, backX, 66, z, Blocks.CYAN_CONCRETE);
+                    set(level, backX, 67, z, Blocks.COPPER_GRATE);
+                }
+            }
+        }
+
+        // 3. 顶部冷白线性天窗灯槽与横跨拱肋（y=76..77）
+        for (int z = -9; z <= 9; z++) {
+            set(level, 0, 77, z, (z % 2 == 0) ? Blocks.SEA_LANTERN : Blocks.SMOOTH_QUARTZ);
+            set(level, -1, 77, z, Blocks.CALCITE);
+            set(level, 1, 77, z, Blocks.CALCITE);
+        }
+        for (int z : new int[]{-7, -1, 5}) {
+            for (int x = -11; x <= 11; x++) {
+                set(level, x, 76, z, Math.abs(x) % 5 == 0
+                        ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE);
+            }
+        }
+    }
+
     // ================================================================ 装置静态结构与状态切换
 
     private static void buildDeviceStructure(ServerLevel level, RoomDevices.DeviceView device) {
@@ -684,6 +847,9 @@ public final class RoomBuilder {
             case R2_POWER_ARRAY -> buildPowerArrayFrame(level, device);
             case M12_TERMINAL -> buildTerminalStructure(level, device);
             case R3_RECORD_TERMINAL -> buildRecordTerminalStructure(level, device);
+            case R5_PRAYER_ALTAR -> buildPrayerAltarStructure(level, device);
+            case R5_INNER_BASIN -> buildInnerBasinStructure(level, device);
+            case EVENT_OPTION -> buildEventOptionStructure(level, device);
         }
     }
 
@@ -862,6 +1028,71 @@ public final class RoomBuilder {
         set(level, x, y + 1, z, collected ? Blocks.GRAY_CONCRETE : Blocks.SEA_LANTERN);
     }
 
+    /** S28 R5 祷告祭坛底座（y=66 雕纹深板岩 + y=67 状态灯芯，上方留空给 3D 悬浮香炉与同心祷告环）。 */
+    private static void buildPrayerAltarStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        set(level, x, y - 1, z, Blocks.WAXED_OXIDIZED_CUT_COPPER);
+        set(level, x, y, z, Blocks.CHISELED_DEEPSLATE);
+        set(level, x, y + 1, z, Blocks.CYAN_CONCRETE);
+        set(level, x, y + 2, z, Blocks.AIR);
+    }
+
+    private static void refreshPrayerAltar(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        Block core = switch (d.state()) {
+            case CHANNELING -> Blocks.SEA_LANTERN;
+            case DISABLED -> Blocks.GRAY_CONCRETE;
+            default -> Blocks.CYAN_CONCRETE;
+        };
+        Block base = d.state() == RoomDevices.DeviceState.DISABLED
+                ? Blocks.POLISHED_DEEPSLATE : Blocks.CHISELED_DEEPSLATE;
+        set(level, x, y, z, base);
+        set(level, x, y + 1, z, core);
+    }
+
+    /** S28 R5 内环清心补给钵（低矮方解石水钵，一眼区分高耸祭坛）。 */
+    private static void buildInnerBasinStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        set(level, x, y, z, Blocks.CALCITE);
+        set(level, x, y + 1, z, Blocks.AIR);
+    }
+
+    private static void refreshInnerBasin(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        boolean ready = d.state() == RoomDevices.DeviceState.BASIN_READY;
+        set(level, x, y, z, ready ? Blocks.SEA_LANTERN : Blocks.LIGHT_GRAY_CONCRETE);
+    }
+
+    /** S28 事件房抉择终端（纤巧深板岩基座 + 冷白全息核心，上方留空给 3D 选项菱碑）。 */
+    private static void buildEventOptionStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        set(level, x, y, z, Blocks.POLISHED_DEEPSLATE);
+        set(level, x, y + 1, z, Blocks.CYAN_CONCRETE);
+        set(level, x, y + 2, z, Blocks.AIR);
+    }
+
+    private static void refreshEventOption(ServerLevel level, RoomDevices.DeviceView d) {
+        int x = d.x();
+        int y = d.y();
+        int z = d.z();
+        Block core = switch (d.state()) {
+            case EVENT_CHOSEN -> Blocks.PEARLESCENT_FROGLIGHT;
+            case EVENT_LOCKED -> Blocks.GRAY_CONCRETE;
+            default -> Blocks.SEA_LANTERN;
+        };
+        set(level, x, y + 1, z, core);
+    }
+
     // ================================================================ 隐藏式 Light Block 氛围照明
 
     private static void placeAmbientLighting(ServerLevel level, RoomPlan.RoomKind kind) {
@@ -896,6 +1127,20 @@ public final class RoomBuilder {
             setLightIfAir(level, 0, 68, 0, accentLight);
             setLightIfAir(level, -10, 68, -10, softLight);
             setLightIfAir(level, 9, 68, -10, softLight);
+        } else if (kind == RoomPlan.RoomKind.R5_PRAYER_HALL) {
+            // 环形祷告厅：内环圣坛与三座祭坛冷白通明，外环相对沉暗，强化「进入内环」空间牵引。
+            setLightIfAir(level, 0, 71, 0, accentLight);
+            setLightIfAir(level, 0, 69, -6, accentLight);
+            setLightIfAir(level, -5, 69, 3, accentLight);
+            setLightIfAir(level, 5, 69, 3, accentLight);
+            setLightIfAir(level, -3, 68, -2, softLight);
+            setLightIfAir(level, 3, 68, -2, softLight);
+        } else if (kind == RoomPlan.RoomKind.EVENT_CHAMBER) {
+            // 世界观事件室：清亮聚焦抉择台与中轴长廊。
+            setLightIfAir(level, 0, 70, -2, accentLight);
+            setLightIfAir(level, -5, 69, -2, accentLight);
+            setLightIfAir(level, 5, 69, -2, accentLight);
+            setLightIfAir(level, 0, 69, 6, softLight);
         }
     }
 

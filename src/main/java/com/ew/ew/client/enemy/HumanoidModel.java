@@ -183,6 +183,73 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
                 setupArcher(state, legSwing);
                 return;
             }
+            case ERODER_STALK -> {
+                // 蚀理信徒原型：微躬身低垂镰刀拖行，脚步轻缓诡异。
+                float breath = Mth.sin(t * 0.14F);
+                poseTorso(0.18F + 0.02F * breath, -0.08F);
+                this.head.xRot -= 0.10F;
+                this.rightArm.xRot = 0.34F + 0.08F * legSwing;
+                this.rightArm.yRot = -0.10F;
+                this.rightArm.zRot = 0.18F;
+                this.leftArm.xRot = -0.18F - 0.35F * legSwing;
+                this.leftArm.zRot = -0.12F;
+                this.rightLeg.xRot = legSwing * 0.95F;
+                this.leftLeg.xRot = -legSwing * 0.95F;
+            }
+            case ERODER_SLASH -> {
+                // 14t 镰斩：前 10t 低位向后蓄满，后 4t 由下至上迅猛斜收割。
+                float p = Mth.clamp(state.poseAge / Math.max(1.0F, (float) state.windupTicks), 0.0F, 1.0F);
+                float wind = smooth(p / 0.71F);
+                float cut = smooth((p - 0.71F) / 0.29F);
+                poseTorso(0.22F * wind + 0.12F * cut, -0.52F * wind + 1.05F * cut);
+                this.rightArm.xRot = 0.45F + 0.65F * wind - 2.45F * cut;
+                this.rightArm.yRot = -0.35F * wind + 0.95F * cut;
+                this.rightArm.zRot = 0.32F * wind - 0.58F * cut;
+                this.leftArm.xRot = -0.45F * wind + 0.55F * cut;
+                this.leftArm.zRot = -0.22F;
+            }
+            case HOLLOW_CARRY -> {
+                // 10% 核心破绽！双肩直立挺拔，右臂高抬将长镰斜扛于右肩之上。
+                float stride = Mth.sin(t * 0.16F);
+                poseTorso(-0.04F, 0.12F);
+                this.rightArm.xRot = -1.68F + 0.06F * stride;
+                this.rightArm.yRot = -0.22F;
+                this.rightArm.zRot = 0.24F;
+                this.leftArm.xRot = -0.22F - 0.45F * legSwing;
+                this.leftArm.zRot = -0.14F;
+                this.rightLeg.xRot = legSwing * 1.05F;
+                this.leftLeg.xRot = -legSwing * 1.05F;
+            }
+            case HOLLOW_CLEAVE -> {
+                // 16t 广域重斩（±80°）：前 10t 双手高举过顶大幅扭腰蓄力，后 6t 暴烈大弧横劈。
+                float p = Mth.clamp(state.poseAge / Math.max(1.0F, (float) state.windupTicks), 0.0F, 1.0F);
+                float lift = smooth(p / 0.625F);
+                float swing = smooth((p - 0.625F) / 0.375F);
+                poseTorso(-0.18F * lift + 0.44F * swing, 0.68F * lift - 1.48F * swing);
+                this.rightArm.xRot = -1.55F - 1.25F * lift + 2.35F * swing;
+                this.rightArm.yRot = 0.52F * lift - 1.55F * swing;
+                this.rightArm.zRot = 0.42F * lift - 0.85F * swing;
+                this.leftArm.xRot = -0.85F - 1.35F * lift + 1.85F * swing;
+                this.leftArm.yRot = -0.35F * lift + 0.80F * swing;
+                this.leftArm.zRot = -0.26F;
+                this.rightLeg.zRot = 0.16F;
+                this.leftLeg.zRot = -0.16F;
+            }
+            case SUFFERER_CHANNEL -> {
+                // 蒙眼受难者：低头微弓背，双臂拘束交叠按于胸口束环前，随脉冲轻颤向 M4 输蓝。
+                float pulse = Mth.sin(t * 0.24F);
+                poseTorso(0.24F + 0.025F * pulse, 0.0F);
+                this.head.xRot = 0.34F + 0.03F * pulse;
+                this.head.yRot *= 0.25F;
+                this.rightArm.xRot = -0.92F + 0.04F * pulse;
+                this.rightArm.yRot = -0.46F;
+                this.rightArm.zRot = -0.14F;
+                this.leftArm.xRot = -0.92F - 0.04F * pulse;
+                this.leftArm.yRot = 0.46F;
+                this.leftArm.zRot = 0.14F;
+                this.rightLeg.xRot = legSwing * 0.72F;
+                this.leftLeg.xRot = -legSwing * 0.72F;
+            }
             default -> {
                 // IDLE：自然站立 / 行走。
                 this.rightArm.xRot = 0.04F * Mth.sin(t * 0.09F);

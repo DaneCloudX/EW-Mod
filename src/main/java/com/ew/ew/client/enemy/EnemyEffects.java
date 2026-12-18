@@ -119,7 +119,7 @@ public final class EnemyEffects {
                 }
                 telegraphs.add(humanoid);
             }
-            if (humanoid.getKind() == EnemyKind.M5_SUPPORT
+            if ((humanoid.getKind() == EnemyKind.M5_SUPPORT || humanoid.getKind() == EnemyKind.M9_SUFFERER)
                     && (humanoid.getLinkAId() > 0 || humanoid.getLinkBId() > 0)) {
                 if (supports == null) {
                     supports = new ArrayList<>();
@@ -261,6 +261,7 @@ public final class EnemyEffects {
                 float bodyYaw = Mth.rotLerp(partialTick, humanoid.yBodyRotO, humanoid.yBodyRot);
                 switch (humanoid.getKind()) {
                     case M7_EMPTY_STRING -> drawEmptyPhantom(lineVc, pose, camera.pos, mobPos, bodyYaw, alpha);
+                    case M6_HOLLOW -> drawHollowPhantom(lineVc, pose, camera.pos, mobPos, bodyYaw, alpha, seconds);
                     case M4_OVERDRAFT -> drawOverdraftLeak(lineVc, pose, camera.pos, mobPos, alpha, seconds);
                     case M2_OPPORTUNIST -> drawOpportunistPhantom(lineVc, pose, camera.pos,
                             mobPos, bodyYaw, alpha, seconds);
@@ -303,7 +304,8 @@ public final class EnemyEffects {
 
     private static boolean needsTelegraph(TrialHumanoid humanoid, CombatPose poseNow) {
         if (humanoid.isGuarding() || poseNow == CombatPose.WARDEN_SLASH
-                || poseNow == CombatPose.STRIKER_SIDESTEP || poseNow == CombatPose.STRIKER_FLURRY) {
+                || poseNow == CombatPose.STRIKER_SIDESTEP || poseNow == CombatPose.STRIKER_FLURRY
+                || poseNow == CombatPose.ERODER_SLASH || poseNow == CombatPose.HOLLOW_CLEAVE) {
             return true;
         }
         if (poseNow == CombatPose.HEAVY_WINDUP) {
@@ -410,6 +412,12 @@ public final class EnemyEffects {
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_FERAL && humanoid.isTelegraphing()) {
             float p = Mth.clamp(age / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             fillLane(vc, mat, yawRad, 0.25D, profile.reach(), 0.85D, p, 0xC026D3, 0.20F, 0.42F);
+        } else if (poseNow == CombatPose.ERODER_SLASH) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0x9B4DFF, 0.20F, 0.42F);
+        } else if (poseNow == CombatPose.HOLLOW_CLEAVE) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(80.0D), p, 0xFF3E3E, 0.22F, 0.46F);
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_DISGUISED && humanoid.isSlashWindup()) {
             float p = Mth.clamp(age / 7.0F, 0.0F, 1.0F);
             fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFF3E4D, 0.20F, 0.42F);
@@ -442,6 +450,12 @@ public final class EnemyEffects {
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_FERAL && humanoid.isTelegraphing()) {
             float p = Mth.clamp(age / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             borderLane(vc, mat, yawRad, 0.25D, profile.reach(), 0.85D, p, 0xF472B6, 0.92F);
+        } else if (poseNow == CombatPose.ERODER_SLASH) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xD8A8FF, 0.90F);
+        } else if (poseNow == CombatPose.HOLLOW_CLEAVE) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(80.0D), p, 0xFFBB66, 0.94F);
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_DISGUISED && humanoid.isSlashWindup()) {
             float p = Mth.clamp(age / 7.0F, 0.0F, 1.0F);
             borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFF8A93, 0.90F);
@@ -662,11 +676,15 @@ public final class EnemyEffects {
         if (target == null) {
             return;
         }
-        // 护盾金白 #FFE699；回蓝青蓝 #50EBF2。
-        int rgb = type == EnemyLinks.LinkType.SHIELD ? 0xFFE699 : 0x50EBF2;
+        boolean sufferer = support.getKind() == EnemyKind.M9_SUFFERER;
+        // M5：护盾金白 #FFE699 / 回蓝青蓝 #50EBF2；M9 受难者：高对比冷白脉冲单束 #E6F4FF（胸口束环出发）。
+        int rgb = sufferer ? 0xDCEEFF : (type == EnemyLinks.LinkType.SHIELD ? 0xFFE699 : 0x50EBF2);
+        int coreRgb = sufferer ? 0xFFFFFF : rgb;
         Vec3 sp = support.getPosition(partialTick);
         Vec3 tp = target.getPosition(partialTick);
-        double sy = sp.y + 1.55D + (support.getKind() == EnemyKind.M5_SUPPORT ? 0.5D : 0.0D);
+        double sy = sufferer
+                ? (sp.y + 1.08D)
+                : (sp.y + 1.55D + (support.getKind() == EnemyKind.M5_SUPPORT ? 0.5D : 0.0D));
         double sx = sp.x;
         double sz = sp.z;
         double ty = tp.y + 1.05D;
@@ -677,12 +695,14 @@ public final class EnemyEffects {
         pose.pushPose();
         pose.translate(-cam.x, -cam.y, -cam.z);
         PoseStack.Pose mat = pose.last();
-        drawRibbon(vc, mat, cam, sx, sy, sz, tx, ty, tz, 0.065D, rgb, 0.28D);
-        drawRibbon(vc, mat, cam, sx, sy, sz, tx, ty, tz, 0.020D, rgb, 0.95D);
-        // 沿连线移动的短能量节（表达流向：辅策体 -> 目标）。
-        for (int i = 0; i < 3; i++) {
-            double t0 = (seconds * 0.55D + i / 3.0D) % 1.0D;
-            double t1 = Math.min(1.0D, t0 + 0.075D);
+        drawRibbon(vc, mat, cam, sx, sy, sz, tx, ty, tz, sufferer ? 0.080D : 0.065D, rgb, sufferer ? 0.34D : 0.28D);
+        drawRibbon(vc, mat, cam, sx, sy, sz, tx, ty, tz, sufferer ? 0.026D : 0.020D, coreRgb, 0.96D);
+        // 沿连线移动的短能量节（M9 输蓝更快，4 枚高频冷白脉冲节）。
+        int beads = sufferer ? 4 : 3;
+        double speed = sufferer ? 0.95D : 0.55D;
+        for (int i = 0; i < beads; i++) {
+            double t0 = (seconds * speed + i / (double) beads) % 1.0D;
+            double t1 = Math.min(1.0D, t0 + (sufferer ? 0.090D : 0.075D));
             if (t1 <= t0 + 1.0E-4D) {
                 continue;
             }
@@ -692,9 +712,18 @@ public final class EnemyEffects {
             double bx = sx + (tx - sx) * t1;
             double by = sy + (ty - sy) * t1;
             double bz = sz + (tz - sz) * t1;
-            drawRibbon(vc, mat, cam, ax, ay, az, bx, by, bz, 0.060D, rgb, 0.86D);
+            drawRibbon(vc, mat, cam, ax, ay, az, bx, by, bz, sufferer ? 0.072D : 0.060D, coreRgb, 0.92D);
         }
         pose.popPose();
+
+        // M9 受难者胸口束环发光点：一眼看清供能源头，先杀它即可反噬断链。
+        if (sufferer) {
+            pose.pushPose();
+            pose.translate(sx - cam.x, sy - cam.y, sz - cam.z);
+            double breath = 0.34D + 0.05D * Math.sin(seconds * 5.0D);
+            drawLocalRing(vc, pose.last(), breath, 0.024D, coreRgb, 0.85D, 24);
+            pose.popPose();
+        }
 
         // 目标脚下端点圆环 + 躯干端点圆环（XZ 平面，全部经 RuneGeometry.quad 提交）。
         pose.pushPose();
@@ -1185,6 +1214,55 @@ public final class EnemyEffects {
             }
             pose.popPose();
         }
+    }
+
+    /**
+     * S28 M6_HOLLOW（虚刃狂信徒）的异常感知破绽残影：
+     * 在其右肩上方脉冲闪现一道高举的淡紫白巨型弯月镰弧，直接揭露其「扛肩广域物理重斩」身份。
+     */
+    private static void drawHollowPhantom(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                          Vec3 mobPos, float yawDegrees, float intensity,
+                                          double seconds) {
+        float a = Mth.clamp(intensity, 0.0F, 1.0F);
+        if (a <= 0.01F) {
+            return;
+        }
+        double yaw = Math.toRadians(yawDegrees);
+        double fx = -Math.sin(yaw);
+        double fz = Math.cos(yaw);
+        double rx = Math.cos(yaw);
+        double rz = Math.sin(yaw);
+        double baseA = 0.90D * a;
+        double lift = 0.06D * Math.sin(seconds * 4.5D);
+
+        // 右肩斜向后上方延伸的巨镰长柄与月牙镰钩残影
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+        double hx0 = mobPos.x + rx * 0.42D + fx * 0.35D;
+        double hy0 = mobPos.y + 1.15D + lift;
+        double hz0 = mobPos.z + rz * 0.42D + fz * 0.35D;
+        double hx1 = mobPos.x + rx * 0.56D - fx * 0.82D;
+        double hy1 = mobPos.y + 2.38D + lift;
+        double hz1 = mobPos.z + rz * 0.56D - fz * 0.82D;
+        drawRibbon(vc, mat, cam, hx0, hy0, hz0, hx1, hy1, hz1, 0.032D, 0xC696FF, baseA);
+        // 弯月巨镰刃（两段折弧）
+        double bx1 = hx1 + fx * 0.72D + rx * 0.12D;
+        double by1 = hy1 + 0.12D;
+        double bz1 = hz1 + fz * 0.72D + rz * 0.12D;
+        double bx2 = bx1 + fx * 0.42D;
+        double by2 = by1 - 0.52D;
+        double bz2 = bz1 + fz * 0.42D;
+        drawRibbon(vc, mat, cam, hx1, hy1, hz1, bx1, by1, bz1, 0.052D, 0xF3DEFF, baseA);
+        drawRibbon(vc, mat, cam, bx1, by1, bz1, bx2, by2, bz2, 0.044D, 0xFFB5E8, baseA);
+        pose.popPose();
+
+        // 脚下 160° 广域重斩预警虚弧
+        pose.pushPose();
+        pose.translate(mobPos.x - cam.x, mobPos.y + 0.12D - cam.y, mobPos.z - cam.z);
+        drawTriArc(vc, pose.last(), yaw - Math.toRadians(80.0D), yaw + Math.toRadians(80.0D),
+                1.42D, 1.56D, 22, 0xC696FF, (float) (baseA * 0.72D));
+        pose.popPose();
     }
 
     private static double smooth(float t) {

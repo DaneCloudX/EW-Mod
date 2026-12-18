@@ -14,7 +14,8 @@ import java.util.List;
  *   <li>脉冲节奏：每 60 tick 触发一次，单次持续 12 tick；{@link #pulseIntensity(int)} 给出 0..1 淡入淡出强度；</li>
  *   <li>目标筛选：半径 16 格内，按距离由近及远最多返回 6 个异常目标；</li>
  *   <li>异常对象：尚未暴走的 {@link EnemyKind#M1_DISGUISED}、{@link EnemyKind#M2_OPPORTUNIST}（假重刃）、
- *       尚未异化的 {@link EnemyKind#M4_OVERDRAFT}，以及 S27 的 {@link EnemyKind#M7_EMPTY_STRING}。</li>
+ *       尚未异化的 {@link EnemyKind#M4_OVERDRAFT}，S27 的 {@link EnemyKind#M7_EMPTY_STRING}，
+ *       S28 的 {@link EnemyKind#M6_HOLLOW}。</li>
  * </ul>
  *
  * <p>本类只做纯判定；客户端读取 {@code ClientStats.sanity(player)} 后把比例喂给
@@ -52,6 +53,7 @@ public final class Perception {
                 case M2_OPPORTUNIST -> true;
                 case M4_OVERDRAFT -> !mutated;
                 case M7_EMPTY_STRING -> true;
+                case M6_HOLLOW -> true;
                 default -> false;
             };
         }

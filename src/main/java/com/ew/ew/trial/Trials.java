@@ -5,6 +5,7 @@ import com.ew.ew.command.TrialDebug;
 import com.ew.ew.enemy.EnemyProfile;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.enemy.TrialHumanoid;
+import com.ew.ew.entity.SpellBolt;
 import com.ew.ew.net.RoomActionPayload;
 import com.ew.ew.player.*;
 import com.ew.ew.registry.EWEntities;
@@ -69,6 +70,10 @@ public final class Trials {
     private int doorReady;
     private boolean entering=true;
     private boolean roar;
+    /** S28：独立跨房事件状态，随本次 Trials 生命周期释放；不改 TrialRun / RunProfile。 */
+    private final RunEventState eventState = new RunEventState();
+    /** 当前正在打的是 2→3 之间的事件转场房（run.site 仍是选定的第 3 战斗房）。 */
+    private boolean eventInterludeRunning;
     private Trials(ServerPlayer p,ServerLevel level) {
         player=p;
         arena=level;
@@ -231,11 +236,13 @@ public final class Trials {
     private void spawn(){
         if(roomRuntime!=null){roomRuntime.stop();roomRuntime=null;}
         wave.clear();
+        eventInterludeRunning=false;
         if(!player.teleportTo(arena,RoomPlan.SPAWN_X,RoomPlan.SPAWN_Y,RoomPlan.SPAWN_Z,Set.of(),RoomPlan.SPAWN_YAW,0,true)){run.fail();return;}
         if(RoomPlan.usesDevices(RoomPlan.forSite(run.site()))){
             var spec=new RoomPlan.Spec(run.site(),seed);
             roomRuntime=RoomRuntime.create(arena,spec,player);
             roomRuntime.setActProgress01(roomProgress01());
+            roomRuntime.setEventState(eventState);
             com.ew.ew.trial.room.RoomBuilder.buildRoom(arena,spec,roomRuntime.devices().views());
             roomRuntime.spawnWave();
             roomRuntime.sendSnapshot(player);
@@ -313,6 +320,14 @@ public final class Trials {
     }
     private String fightTip(){
         if(roomRuntime==null) return "击败全部敌人";
+        if(roomRuntime.kind()==RoomPlan.RoomKind.EVENT_CHAMBER){
+            return roomRuntime.devices().eventResolved()?"事件已抉择 · 击杀伏击后进入下一战斗房":
+                "右键北侧事件选项抉择";
+        }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.R5_PRAYER_HALL){
+            return "中断三座祷告祭坛（"+roomRuntime.devices().disruptedPrayerAltars()
+                +"/"+roomRuntime.devices().totalPrayerAltars()+"）· 清光敌人不会通关";
+        }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
             int done=0;
             for(var v:roomRuntime.devices().views())
@@ -339,14 +354,36 @@ public final class Trials {
     private int travel(int index){
         if(!run.travel(index))return say(player,"路线不可用");
         SpellCaster.clearInFlight(player);
+        // S28：第 2 房清场并选定第 3 房后，仅插入一次事件转场；不改 run.room()/history。
+        if(run.room()==3 && !eventState.interludeOffered()){
+            enterEventInterlude();
+            return 1;
+        }
         spawn();
         return 1;
+    }
+    /** 插入一次 EVENT_CHAMBER 转场房：run.site/run.room 仍保留已选定的第 3 战斗房。 */
+    private void enterEventInterlude(){
+        if(roomRuntime!=null){roomRuntime.stop();roomRuntime=null;}
+        wave.clear();
+        if(!player.teleportTo(arena,RoomPlan.SPAWN_X,RoomPlan.SPAWN_Y,RoomPlan.SPAWN_Z,
+                Set.of(),RoomPlan.SPAWN_YAW,0,true)){run.fail();return;}
+        RunEventState.EventKind kind=eventState.startInterlude(seed);
+        eventInterludeRunning=true;
+        RoomPlan.Spec spec=RoomPlan.eventSpec(seed);
+        roomRuntime=RoomRuntime.createEvent(arena,seed,player,kind,eventState);
+        com.ew.ew.trial.room.RoomBuilder.buildRoom(arena,spec,roomRuntime.devices().views());
+        roomRuntime.spawnWave();
+        roomRuntime.sendSnapshot(player);
+        status();
     }
     private void discard(){
         if(roomRuntime!=null){roomRuntime.stop();roomRuntime=null;}
         for(var mob:wave) if(!mob.isRemoved()) mob.discard();
         wave.clear();
         clearStaleEnemies();
+        eventState.reset();
+        eventInterludeRunning=false;
         current=null;
     }
     private void finish(String reason){
@@ -385,7 +422,10 @@ public final class Trials {
             spawn();
             return;
         }
-        if(ticks%20==0 && run.regen()>0) PlayerStats.addMana(player,run.regen());
+        if(ticks%20==0){
+            double regen=run.regen()+eventState.extraManaRegenPerSecond();
+            if(regen>0) PlayerStats.addMana(player,regen);
+        }
         if(run.phase()!=FIGHT){
             if(ticks%10==0){
                 int x=player.getBlockX();
@@ -417,11 +457,23 @@ public final class Trials {
     }
     /** 房间清场（击杀清场或 R1 读条通关）后的统一结算：奖励、阶段推进与胜利收束。 */
     private void cleared(){
+        // S28：事件转场房清场不等于第 3 战斗房清场，不得 run.clear()；立即进入已选定的战斗房。
+        if(eventInterludeRunning && roomRuntime!=null
+            && roomRuntime.kind()==RoomPlan.RoomKind.EVENT_CHAMBER){
+            roomRuntime.stop();
+            roomRuntime=null;
+            eventInterludeRunning=false;
+            eventState.activateForNextCombat();
+            spawn();
+            return;
+        }
+        double eventClearMana=eventState.onCombatCleared();
         run.clear();
         if(run.phase()==WON) finish("通关");
         else {
             if(run.healOnClear()>0)player.heal(run.healOnClear());
             if(run.manaOnClear()>0)PlayerStats.addMana(player,run.manaOnClear());
+            if(eventClearMana>0)PlayerStats.addMana(player,eventClearMana);
             if(run.room()>1)say(player,"清场 · "+run.site().description());
             terminals();
             status();
@@ -429,6 +481,14 @@ public final class Trials {
     }
     private String runtimeOverlay(){
         String head="回响试炼 · "+run.room()+"/"+TrialRun.LAST+" "+run.site().title;
+        if(roomRuntime.kind()==RoomPlan.RoomKind.EVENT_CHAMBER){
+            return "回响试炼 · 事件抉择  "+roomRuntime.wave().size()+" 敌人  "+((18000-ticks)/20)+" 秒";
+        }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.R5_PRAYER_HALL){
+            return head+"  祭坛 "+roomRuntime.devices().disruptedPrayerAltars()
+                +"/"+roomRuntime.devices().totalPrayerAltars()+"  敌人 "+roomRuntime.wave().size()
+                +"  剩余 "+((18000-ticks)/20)+" 秒";
+        }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
             int done=0;
             for(var v:roomRuntime.devices().views())
@@ -447,7 +507,16 @@ public final class Trials {
         TrialDebug.tickDebugRoom();
     }
     @SubscribeEvent public static void damage(LivingDamageEvent.Pre e){
-        if(e.getEntity() instanceof ServerPlayer hurt) TrialDebug.debugOnPlayerDamaged(hurt);
+        if(e.getEntity() instanceof ServerPlayer hurt){
+            TrialDebug.debugOnPlayerDamaged(hurt);
+            double debugIncoming=TrialDebug.debugIncomingDamageMultiplier(hurt);
+            if(debugIncoming!=1.0D) e.setNewDamage((float)(e.getNewDamage()*debugIncoming));
+        }
+        if(e.getSource().getEntity() instanceof ServerPlayer attacker){
+            double debugOutgoing=TrialDebug.debugOutgoingDamageMultiplier(
+                attacker,e.getEntity(),isSpellDamage(e));
+            if(debugOutgoing!=1.0D) e.setNewDamage((float)(e.getNewDamage()*debugOutgoing));
+        }
         var t=current;
         // S27：LivingDamageEvent.Pre 先于伤害落实转发误伤被动人形；RoomRuntime 内部另有
         // TrialHumanoid 的即时回调 + 40 tick 冷却，两路通知也只结算一次有限惩罚。
@@ -460,11 +529,16 @@ public final class Trials {
         }
         if(t==null || e.getEntity().level()!=t.arena) return;
         if(e.getEntity()==t.player){
-            e.setNewDamage(e.getNewDamage()*t.run.incoming());
+            e.setNewDamage(e.getNewDamage()*t.run.incoming()
+                *t.eventState.incomingDamageMultiplier());
             if(t.roomRuntime!=null) t.roomRuntime.onPlayerDamaged(t.player);
         }
         if(e.getSource().getEntity()==t.player && t.isWaveMob(e.getEntity()))
-            e.setNewDamage(e.getNewDamage()*t.run.outgoing());
+            e.setNewDamage(e.getNewDamage()*t.run.outgoing()
+                *t.eventState.outgoingDamageMultiplier(isSpellDamage(e)));
+    }
+    private static boolean isSpellDamage(LivingDamageEvent.Pre e){
+        return e.getSource().getDirectEntity() instanceof SpellBolt;
     }
     private boolean isWaveMob(net.minecraft.world.entity.Entity entity){
         return wave.contains(entity) || (roomRuntime!=null && roomRuntime.ownsMob(entity));
@@ -516,5 +590,6 @@ public final class Trials {
     @SubscribeEvent public static void placeBlock(net.neoforged.neoforge.event.level.BlockEvent.EntityPlaceEvent e){
         if(e.getLevel() instanceof ServerLevel level && level.dimension()==DIM) e.setCanceled(true);
     }
-    @SubscribeEvent public static void stop(ServerStoppedEvent e){current=null;TrialDebug.resetDebugRoom();}
+    @SubscribeEvent public static void stop(ServerStoppedEvent e){current=null;TrialDebug.resetDebugRoom();
+        TrialDebug.resetDebugEventState();}
 }
