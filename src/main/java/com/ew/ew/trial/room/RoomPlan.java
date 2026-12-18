@@ -64,7 +64,11 @@ public final class RoomPlan {
         /** S29 崩塌式运输井：三层垂直结构 + 白名单可破坏捷径。 */
         R4_FREIGHT_SHAFT,
         /** S30 双层认知回廊：同碰撞异视野 + 全队共享隐藏机关。 */
-        R6_COGNITION_CORRIDOR
+        R6_COGNITION_CORRIDOR,
+        /** S31 第一幕压轴 B1：Relc 终端仲裁机专属立体场地。 */
+        BOSS_ARBITER,
+        /** S31 第一幕压轴 B2：无声祷告者专属三角节点场地。 */
+        BOSS_PRAYER
     }
 
     /**
@@ -92,7 +96,8 @@ public final class RoomPlan {
         return kind == RoomKind.R1_OBSERVATION || kind == RoomKind.R2_POWER
                 || kind == RoomKind.R3_SILENT_WARD || kind == RoomKind.R5_PRAYER_HALL
                 || kind == RoomKind.EVENT_CHAMBER || kind == RoomKind.R4_FREIGHT_SHAFT
-                || kind == RoomKind.R6_COGNITION_CORRIDOR;
+                || kind == RoomKind.R6_COGNITION_CORRIDOR
+                || kind == RoomKind.BOSS_ARBITER || kind == RoomKind.BOSS_PRAYER;
     }
 
     /**
@@ -108,12 +113,21 @@ public final class RoomPlan {
         return (mix(seed ^ 0xBB67AE8584CAA73BL) & 1L) != 0L;
     }
 
+    /** S31 CORE 种子轮换：50% B1 Relc 终端仲裁机，50% B2 无声祷告者；不改 forSite(CORE)=LEGACY。 */
+    public static boolean coreUsesPrayerBoss(long seed) {
+        return (mix(seed ^ 0x3C6EF372FE94F82BL) & 1L) != 0L;
+    }
+
     /** S29 正式试炼的房间类型解析；VAULT 可按 seed 切换 R2 / R4，其余委托 forSite。 */
     public static RoomKind resolveSiteKind(TrialRun.Room site, long seed) {
         Objects.requireNonNull(site, "site");
         if (site == TrialRun.Room.RELAY) {
             return relayUsesCognitionCorridor(seed)
                     ? RoomKind.R6_COGNITION_CORRIDOR : RoomKind.R1_OBSERVATION;
+        }
+        if (site == TrialRun.Room.CORE) {
+            return coreUsesPrayerBoss(seed)
+                    ? RoomKind.BOSS_PRAYER : RoomKind.BOSS_ARBITER;
         }
         if (site == TrialRun.Room.VAULT) {
             return vaultUsesFreightShaft(seed) ? RoomKind.R4_FREIGHT_SHAFT : RoomKind.R2_POWER;
@@ -322,6 +336,61 @@ public final class RoomPlan {
         return List.copyOf(out);
     }
 
+    // ------------------------------------------------------------ S31 双 Boss 专属场地
+
+    public static final Anchor B1_TERM_HEAVY = new Anchor(-11, 68, 0, 1);
+    public static final Anchor B1_TERM_STRIKER = new Anchor(11, 68, 0, 3);
+    public static final Anchor B1_TERM_BOW = new Anchor(0, 68, -11, 2);
+    public static final List<Anchor> B1_TERMINALS = List.of(
+            B1_TERM_HEAVY, B1_TERM_STRIKER, B1_TERM_BOW);
+
+    /** 六根白名单掩体柱的底部锚点；每根向上 1×3 竖柱（y65..67）。 */
+    public static final Anchor B1_PILLAR_0 = new Anchor(-5, 65, -4, 0);
+    public static final Anchor B1_PILLAR_1 = new Anchor(5, 65, -4, 0);
+    public static final Anchor B1_PILLAR_2 = new Anchor(-6, 65, 2, 0);
+    public static final Anchor B1_PILLAR_3 = new Anchor(6, 65, 2, 0);
+    public static final Anchor B1_PILLAR_4 = new Anchor(-4, 65, 7, 0);
+    public static final Anchor B1_PILLAR_5 = new Anchor(4, 65, 7, 0);
+    public static final List<Anchor> B1_PILLARS = List.of(
+            B1_PILLAR_0, B1_PILLAR_1, B1_PILLAR_2,
+            B1_PILLAR_3, B1_PILLAR_4, B1_PILLAR_5);
+    public static final Point B1_SPAWN = new Point(0.5D, 65.0D, -4.5D);
+
+    public static final Anchor B2_NODE_NORTH = new Anchor(0, 66, -8, 2);
+    public static final Anchor B2_NODE_WEST = new Anchor(-7, 66, 3, 1);
+    public static final Anchor B2_NODE_EAST = new Anchor(7, 66, 3, 3);
+    public static final List<Anchor> B2_NODES = List.of(
+            B2_NODE_NORTH, B2_NODE_WEST, B2_NODE_EAST);
+    public static final Point B2_SPAWN = new Point(0.5D, 66.0D, -2.5D);
+    public static final Point B2_ACOLYTE_WEST = new Point(-5.5D, 65.0D, -4.5D);
+    public static final Point B2_ACOLYTE_EAST = new Point(5.5D, 65.0D, -4.5D);
+
+    /** B1 掩体柱 1×3 竖柱的绝对方块坐标；未知索引返回空表。 */
+    public static List<int[]> b1PillarBlocks(int pillarIndex) {
+        if (pillarIndex < 0 || pillarIndex >= B1_PILLARS.size()) {
+            return List.of();
+        }
+        Anchor base = B1_PILLARS.get(pillarIndex);
+        List<int[]> out = new ArrayList<>(3);
+        for (int y = 65; y <= 67; y++) {
+            out.add(new int[]{base.x(), y, base.z()});
+        }
+        return List.copyOf(out);
+    }
+
+    /** B1 永久安全区：南出生点、中央主干、北出口与主楼梯不与白名单掩体柱相交。 */
+    public static boolean isProtectedB1Cell(int x, int y, int z) {
+        if (x >= -2 && x <= 2 && y >= 65 && y <= 72 && z >= 4 && z <= 14) {
+            return true;
+        }
+        if (x >= -2 && x <= 2 && y >= 65 && y <= 72 && z >= -15 && z <= -8) {
+            return true;
+        }
+        boolean westStair = x >= -14 && x <= -11;
+        boolean eastStair = x >= 11 && x <= 14;
+        return (westStair || eastStair) && y >= 65 && y <= 72 && z >= -4 && z <= 4;
+    }
+
     /** S29 纯逻辑 BFS 图节点：8 个永备核心点 + 3 个可选白名单捷径。 */
     public enum R4Node {
         SPAWN,
@@ -506,6 +575,14 @@ public final class RoomPlan {
         return new Spec(TrialRun.Room.RELAY, seed, RoomKind.R6_COGNITION_CORRIDOR);
     }
 
+    /** S31 压轴 Boss 专属 Spec；保持 CORE 的 forSite 旧契约 LEGACY，仅显式覆盖 kind。 */
+    public static Spec bossSpec(RoomKind kind, long seed) {
+        if (kind != RoomKind.BOSS_ARBITER && kind != RoomKind.BOSS_PRAYER) {
+            throw new IllegalArgumentException("bossSpec requires BOSS_ARBITER or BOSS_PRAYER: " + kind);
+        }
+        return new Spec(TrialRun.Room.CORE, seed, kind);
+    }
+
     // ------------------------------------------------------------ 确定性布局
 
     /** SplitMix64 finalizer：跨 JVM / 跨平台稳定，不像 String#hashCode 那样依赖实现细节。 */
@@ -569,6 +646,22 @@ public final class RoomPlan {
     public static long r6DebugSeed() {
         long candidate = 0L;
         while (!relayUsesCognitionCorridor(candidate)) {
+            candidate++;
+        }
+        return candidate;
+    }
+
+    public static long b1DebugSeed() {
+        long candidate = 0L;
+        while (coreUsesPrayerBoss(candidate)) {
+            candidate++;
+        }
+        return candidate;
+    }
+
+    public static long b2DebugSeed() {
+        long candidate = 0L;
+        while (!coreUsesPrayerBoss(candidate)) {
             candidate++;
         }
         return candidate;
@@ -655,6 +748,7 @@ public final class RoomPlan {
             case R5_PRAYER_HALL, EVENT_CHAMBER -> List.of();
             case R4_FREIGHT_SHAFT -> List.of();
             case R6_COGNITION_CORRIDOR -> List.of();
+            case BOSS_ARBITER, BOSS_PRAYER -> List.of();
             case LEGACY -> List.of();
         };
     }
@@ -700,6 +794,8 @@ public final class RoomPlan {
                     new Spawn(EnemyKind.M13_WARDEN, R6_WARDEN),
                     new Spawn(EnemyKind.M4_CASTER, R6_CASTER),
                     new Spawn(EnemyKind.M6_ERODER, R6_ERODER));
+            case BOSS_ARBITER -> List.of(new Spawn(EnemyKind.B1_ARBITER, B1_SPAWN));
+            case BOSS_PRAYER -> List.of(new Spawn(EnemyKind.B2_PRAYER, B2_SPAWN));
             case LEGACY -> List.of();
         };
     }

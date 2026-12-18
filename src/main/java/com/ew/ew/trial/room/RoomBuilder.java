@@ -48,6 +48,8 @@ public final class RoomBuilder {
             case EVENT_CHAMBER -> buildEventChamber(level);
             case R4_FREIGHT_SHAFT -> buildFreightShaft(level);
             case R6_COGNITION_CORRIDOR -> buildCognitionCorridor(level);
+            case BOSS_ARBITER -> buildArbiterArena(level);
+            case BOSS_PRAYER -> buildPrayerArena(level);
             case LEGACY -> {
                 // LEGACY 的站点陈设由 Trials.layoutLegacy 接管；这里已搭好统一 31×31×15 科技外壳。
             }
@@ -83,6 +85,9 @@ public final class RoomBuilder {
             case SCOUT_PING -> {
                 // 侦察标点是纯世界空间 3D 光标（RoomDeviceRenderer），不改实体方块。
             }
+            case B1_MODULE_TERMINAL -> refreshArbiterTerminal(level, device);
+            case B1_COVER_PILLAR -> refreshArbiterCoverPillar(level, device);
+            case B2_MANA_NODE -> refreshPrayerManaNode(level, device);
         }
     }
 
@@ -1037,6 +1042,251 @@ public final class RoomBuilder {
         }
     }
 
+    // ================================================================ S31 B1 · 终端裁决庭（下沉决斗场 + +3 外围检修环道）
+
+    /**
+     * B1 Relc 终端仲裁机专属场地：
+     * 下沉式深板岩决斗中庭（y=64 地板）+ 西/东/北三面 +3 高架检修环道（y=67 地板，脚踏 y=68），
+     * 承载 HEAVY(-11,68,0) / STRIKER(11,68,0) / BOW(0,68,-11) 三座模块封锁终端；
+     * 东西两侧各配一条 4 格宽不可破坏主阶梯（x=±10..±13, z=5..7）保底上下环道，
+     * 严格避开 6 根白名单可破坏掩体柱、B1 出生点 (0.5,65,-4.5) 及南北永久保护通道。
+     */
+    private static void buildArbiterArena(ServerLevel level) {
+        // 1. 决斗中庭地坪与几何战术刻线（y=64）：南入口引导带 + 分叉阶梯指引 + 中央仲裁同心环
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 14; z++) {
+                int ax = Math.abs(x);
+                double rCenter = Math.hypot(x - 0.0D, z + 4.0D);
+                boolean southEntry = ax <= 2 && z >= 6 && z <= 14;
+                boolean stairFeed = z == 8 && ax >= 2 && ax <= 13;
+                boolean ringOuter = Math.abs(rCenter - 7.6D) <= 0.48D;
+                boolean ringInner = Math.abs(rCenter - 2.6D) <= 0.45D;
+                boolean crossAxis = (x == 0 && z >= -9 && z <= 4) || (z == -4 && ax <= 8);
+                Block floor;
+                if (southEntry) {
+                    floor = ax == 2 ? Blocks.SMOOTH_QUARTZ : Blocks.POLISHED_DEEPSLATE;
+                } else if (stairFeed) {
+                    floor = (ax == 6 || ax == 11) ? Blocks.SEA_LANTERN : Blocks.SMOOTH_QUARTZ;
+                } else if (ringInner || ringOuter) {
+                    floor = Blocks.WAXED_OXIDIZED_CUT_COPPER;
+                } else if (crossAxis) {
+                    floor = Blocks.POLISHED_DEEPSLATE;
+                } else {
+                    floor = ((x + z) & 1) == 0 ? Blocks.DEEPSLATE_TILES : Blocks.DEEPSLATE_BRICKS;
+                }
+                set(level, x, RoomPlan.FLOOR_Y, z, floor);
+            }
+        }
+
+        // 2. +3 高架外围检修环道（y=67 实心甲板，脚踏 y=68）：西翼 x∈[-14,-10] / 东翼 x∈[10,14] / 北桥 z∈[-14,-10]
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 4; z++) {
+                boolean westWing = x <= -10;
+                boolean eastWing = x >= 10;
+                boolean northBridge = z <= -10;
+                if (!westWing && !eastWing && !northBridge) {
+                    continue;
+                }
+                boolean innerEdge = (westWing && x == -10 && z >= -10)
+                        || (eastWing && x == 10 && z >= -10)
+                        || (northBridge && z == -10 && Math.abs(x) <= 10);
+                boolean centerStripe = (westWing && x == -12 && z >= -12)
+                        || (eastWing && x == 12 && z >= -12)
+                        || (northBridge && z == -12 && Math.abs(x) <= 12);
+                Block deck = innerEdge ? Blocks.SMOOTH_QUARTZ
+                        : (centerStripe ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE);
+                set(level, x, 67, z, deck);
+
+                // 内沿倒置斜撑托梁（y=66），打造厚重工业悬挑栈道观感，下层保持通透
+                if (innerEdge) {
+                    Direction face = northBridge && Math.abs(x) < 10 ? Direction.NORTH
+                            : (westWing ? Direction.WEST : Direction.EAST);
+                    setStair(level, x, 66, z, face, Half.TOP, Blocks.POLISHED_DEEPSLATE_STAIRS);
+                }
+            }
+        }
+        // 外墙承重肋柱支撑高架环道（贴墙 x=±14 或 z=-14，绝不进入中央战区与保护通道）
+        for (int z : new int[]{-10, -5, 0, 4}) {
+            for (int y = 65; y <= 66; y++) {
+                set(level, -14, y, z, y == 66 ? Blocks.WAXED_CUT_COPPER : Blocks.DEEPSLATE_TILES);
+                set(level, 14, y, z, y == 66 ? Blocks.WAXED_CUT_COPPER : Blocks.DEEPSLATE_TILES);
+            }
+        }
+        for (int x : new int[]{-10, -5, 5, 10}) {
+            for (int y = 65; y <= 66; y++) {
+                set(level, x, y, -14, y == 66 ? Blocks.WAXED_CUT_COPPER : Blocks.DEEPSLATE_TILES);
+            }
+        }
+        // 环道内沿局部铁栏护栏（在三座终端正面留出宽敞视野与跳落缺口，方便快速下跳或远距离观察 Boss）
+        for (int z = -9; z <= 3; z++) {
+            if (Math.abs(z) <= 1) {
+                continue;
+            }
+            setRaw(level, -10, 68, z, Blocks.IRON_BARS.defaultBlockState());
+            setRaw(level, 10, 68, z, Blocks.IRON_BARS.defaultBlockState());
+        }
+        for (int x = -9; x <= 9; x++) {
+            if (Math.abs(x) <= 2) {
+                continue;
+            }
+            setRaw(level, x, 68, -10, Blocks.IRON_BARS.defaultBlockState());
+        }
+
+        // 3. 东西两侧 4 格宽不可破坏主阶梯（x=±10..±13，z=7→6→5，顺畅从 y=65 冲上 y=68 检修环道）
+        for (int side : new int[]{-1, 1}) {
+            int xLo = side < 0 ? -13 : 10;
+            int xHi = side < 0 ? -10 : 13;
+            for (int x = xLo; x <= xHi; x++) {
+                boolean border = (x == xLo || x == xHi);
+                Block stair = border ? Blocks.QUARTZ_STAIRS : Blocks.POLISHED_DEEPSLATE_STAIRS;
+                setStair(level, x, 65, 7, Direction.NORTH, Half.BOTTOM, stair);
+                set(level, x, 65, 6, Blocks.DEEPSLATE_BRICKS);
+                setStair(level, x, 66, 6, Direction.NORTH, Half.BOTTOM, stair);
+                set(level, x, 65, 5, Blocks.DEEPSLATE_BRICKS);
+                set(level, x, 66, 5, Blocks.DEEPSLATE_BRICKS);
+                setStair(level, x, 67, 5, Direction.NORTH, Half.BOTTOM, stair);
+            }
+        }
+
+        // 4. 顶部 Relc 重型工业龙门桁架与冷白聚光天窗（y=75..77，完全远离战斗视野）
+        for (int z : new int[]{-11, -4, 4, 11}) {
+            for (int x = -14; x <= 14; x++) {
+                int ax = Math.abs(x);
+                set(level, x, 76, z, (ax % 5 == 0) ? Blocks.WAXED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE);
+                if (ax >= 11) {
+                    set(level, x, 75, z, Blocks.WAXED_OXIDIZED_CUT_COPPER);
+                }
+            }
+        }
+        for (int sx : new int[]{-7, 0, 7}) {
+            for (int z = -12; z <= 10; z++) {
+                boolean lamp = (sx == 0 && (z == -11 || z == -4 || z == 4))
+                        || (Math.abs(sx) == 7 && (z == -6 || z == 2));
+                set(level, sx, 77, z, lamp ? Blocks.SEA_LANTERN : Blocks.SMOOTH_QUARTZ);
+            }
+        }
+        for (int sx : new int[]{-11, 11}) {
+            set(level, sx, 77, 0, Blocks.SEA_LANTERN);
+        }
+    }
+
+    // ================================================================ S31 B2 · 无声圣堂（中央方解石圣坛 + 三角节点底座 + 高耸柱廊穹眼）
+
+    /**
+     * B2 幻信仰·无声祷告者专属场地：
+     * 庄严冷白与深板岩对比的礼拜圣堂——中央抬升 1 格圆形方解石圣坛（覆盖 B2_SPAWN (0.5,66,-2.5)，
+     * 精准避开左右护法 B2_ACOLYTE_WEST (-5.5,65,-4.5) 与 B2_ACOLYTE_EAST (5.5,65,-4.5)）+
+     * 三座抬升 1 格三角节点供能基座（北 (0,66,-8) / 西 (-7,66,3) / 东 (7,66,3)）+ 地面氧化铜供能脉冲线 +
+     * 东西两侧礼拜柱廊与高空穹顶天光眼。严守零常驻红橙/紫灯规范。
+     */
+    private static void buildPrayerArena(ServerLevel level) {
+        // 1. 圣堂外廊深板岩地面与几何仪式刻纹（y=64）
+        for (int x = -14; x <= 14; x++) {
+            for (int z = -14; z <= 14; z++) {
+                double r = Math.hypot((x + 0.5D) - 0.5D, (z + 0.5D) + 2.5D);
+                boolean entryAisle = Math.abs(x) <= 2 && z >= 3 && z <= 14;
+                boolean sanctumRing = Math.abs(r - 8.2D) <= 0.45D;
+                Block floor;
+                if (entryAisle) {
+                    floor = Math.abs(x) == 2 ? Blocks.CALCITE : Blocks.SMOOTH_QUARTZ;
+                } else if (sanctumRing) {
+                    floor = ((x + z) & 1) == 0 ? Blocks.CALCITE : Blocks.WAXED_OXIDIZED_CUT_COPPER;
+                } else {
+                    floor = ((x + z) & 1) == 0 ? Blocks.POLISHED_DEEPSLATE : Blocks.DEEPSLATE_TILES;
+                }
+                set(level, x, RoomPlan.FLOOR_Y, z, floor);
+            }
+        }
+
+        // 2. 地面三条从三角节点直指中央圣坛的氧化铜/方解石供能脉线（y=64），1 秒读懂三节点供能网
+        for (int z = -7; z <= -4; z++) {
+            set(level, 0, RoomPlan.FLOOR_Y, z, (z % 2 == 0) ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.CALCITE);
+        }
+        for (int step = 1; step <= 6; step++) {
+            int wx = -step;
+            int wz = -2 + (step * 5) / 6;
+            set(level, wx, RoomPlan.FLOOR_Y, wz, (step % 2 == 0) ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.CALCITE);
+            set(level, -wx, RoomPlan.FLOOR_Y, wz, (step % 2 == 0) ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.CALCITE);
+        }
+
+        // 3. 中央圆形方解石圣坛台（y=65，圆心 (0.5, -2.5)，半径 ≤ 3.85，承载 B2_SPAWN (0.5,66,-2.5)
+        //    并与左右护法 (-5.5,65,-4.5) / (5.5,65,-4.5) 保持 2 格以上净空）
+        for (int x = -4; x <= 4; x++) {
+            for (int z = -6; z <= 1; z++) {
+                double r = Math.hypot((x + 0.5D) - 0.5D, (z + 0.5D) + 2.5D);
+                if (r > 3.85D) {
+                    continue;
+                }
+                Block dais;
+                if (r <= 1.25D) {
+                    dais = Blocks.WAXED_OXIDIZED_CUT_COPPER;
+                } else if (r >= 3.05D) {
+                    dais = Blocks.SMOOTH_QUARTZ;
+                } else {
+                    dais = ((x + z) & 1) == 0 ? Blocks.CALCITE : Blocks.LIGHT_GRAY_CONCRETE;
+                }
+                set(level, x, 65, z, dais);
+            }
+        }
+        // 圣坛四向 3 格宽缓步石阶（南 z=2、西 x=-4、东 x=4）
+        for (int s = -1; s <= 1; s++) {
+            setStair(level, s, 65, 2, Direction.NORTH, Half.BOTTOM, Blocks.QUARTZ_STAIRS);
+        }
+        for (int s = -3; s <= -1; s++) {
+            setStair(level, -4, 65, s, Direction.EAST, Half.BOTTOM, Blocks.QUARTZ_STAIRS);
+            setStair(level, 4, 65, s, Direction.WEST, Half.BOTTOM, Blocks.QUARTZ_STAIRS);
+        }
+
+        // 4. 三座抬升 1 格三角节点供能基座（y=65 实心 3×3 切角圣盘，精准支撑 B2_NODES y=66）
+        for (RoomPlan.Anchor node : RoomPlan.B2_NODES) {
+            int nx = node.x();
+            int nz = node.z();
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    boolean corner = Math.abs(dx) == 1 && Math.abs(dz) == 1;
+                    Block pad = (dx == 0 && dz == 0) ? Blocks.WAXED_OXIDIZED_CUT_COPPER
+                            : (corner ? Blocks.POLISHED_DEEPSLATE : Blocks.CALCITE);
+                    set(level, nx + dx, 65, nz + dz, pad);
+                }
+            }
+        }
+
+        // 5. 东西两侧礼拜堂高耸柱廊（x=±12, z=-10/-4/2/8，y=65..75，绝不阻碍视野与三角节点路径）
+        for (int sx : new int[]{-12, 12}) {
+            for (int pz : new int[]{-10, -4, 2, 8}) {
+                for (int y = 65; y <= 75; y++) {
+                    Block col = (y == 65 || y == 75) ? Blocks.SMOOTH_QUARTZ
+                            : (y == 71 ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.CALCITE);
+                    set(level, sx, y, pz, col);
+                }
+            }
+            // 柱廊纵向连梁（y=75）
+            for (int z = -10; z <= 8; z++) {
+                set(level, sx, 75, z, (z % 3 == 0) ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE);
+            }
+        }
+
+        // 6. 圣堂高空圆形穹眼天窗（y=76..77，正对中央圣坛 (0, -2) 垂落冷白神圣光束感）
+        for (int x = -11; x <= 11; x++) {
+            for (int z = -12; z <= 8; z++) {
+                double r = Math.hypot(x - 0.0D, z + 2.0D);
+                if (r >= 6.8D && r <= 8.2D) {
+                    set(level, x, 76, z, Blocks.WAXED_OXIDIZED_CUT_COPPER);
+                } else if (r <= 3.6D) {
+                    set(level, x, 77, z, r <= 1.8D ? Blocks.SEA_LANTERN : Blocks.CALCITE);
+                }
+            }
+        }
+        // 顶部拱肋连通东西柱廊与穹顶圈
+        for (int z : new int[]{-10, -2, 6}) {
+            for (int x = -12; x <= 12; x++) {
+                if (Math.hypot(x, z + 2.0D) > 4.2D) {
+                    set(level, x, 76, z, (Math.abs(x) % 4 == 0) ? Blocks.CALCITE : Blocks.DEEPSLATE_BRICKS);
+                }
+            }
+        }
+    }
+
     // ================================================================ 装置静态结构与状态切换
 
     private static void buildDeviceStructure(ServerLevel level, RoomDevices.DeviceView device) {
@@ -1054,6 +1304,9 @@ public final class RoomBuilder {
             case SCOUT_PING -> {
                 // 侦察标点不放置实体方块。
             }
+            case B1_MODULE_TERMINAL -> buildArbiterTerminalStructure(level, device);
+            case B1_COVER_PILLAR -> refreshArbiterCoverPillar(level, device);
+            case B2_MANA_NODE -> buildPrayerManaNodeStructure(level, device);
         }
     }
 
@@ -1367,6 +1620,50 @@ public final class RoomBuilder {
         }
     }
 
+    /** S31 B1 外围模块封锁终端（位于 +3 环道 y=68，上方留空给 3D 模块全息图标与封锁倒计时环）。 */
+    private static void buildArbiterTerminalStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        set(level, d.x(), d.y() - 1, d.z(), Blocks.WAXED_CUT_COPPER);
+        set(level, d.x(), d.y(), d.z(), Blocks.POLISHED_DEEPSLATE);
+        set(level, d.x(), d.y() + 1, d.z(), Blocks.CYAN_CONCRETE);
+        set(level, d.x(), d.y() + 2, d.z(), Blocks.AIR);
+    }
+
+    private static void refreshArbiterTerminal(ServerLevel level, RoomDevices.DeviceView d) {
+        boolean locked = d.state() == RoomDevices.DeviceState.LOCK_ACTIVE;
+        set(level, d.x(), d.y(), d.z(), locked ? Blocks.WAXED_OXIDIZED_CUT_COPPER : Blocks.POLISHED_DEEPSLATE);
+        set(level, d.x(), d.y() + 1, d.z(), locked ? Blocks.OCHRE_FROGLIGHT : Blocks.SEA_LANTERN);
+    }
+
+    /**
+     * S31 B1 六根白名单可破坏掩体柱：严格只写 {@link RoomPlan#b1PillarBlocks(int)} 内的 1×3 竖柱，
+     * 绝不碰保护通道、主楼梯或外围环道。
+     */
+    private static void refreshArbiterCoverPillar(ServerLevel level, RoomDevices.DeviceView d) {
+        boolean broken = d.state() == RoomDevices.DeviceState.STRUCTURE_BROKEN;
+        for (int[] cell : RoomPlan.b1PillarBlocks(d.visualFlags())) {
+            int x = cell[0], y = cell[1], z = cell[2];
+            if (broken) {
+                set(level, x, y, z, Blocks.AIR);
+            } else {
+                Block block = (y == 66) ? Blocks.WAXED_CUT_COPPER : Blocks.CRACKED_DEEPSLATE_BRICKS;
+                set(level, x, y, z, block);
+            }
+        }
+    }
+
+    /** S31 B2 三角精神力补给节点（y=66 方解石供能柱 + y=67 冷白灯芯，上方留空给 3D 浮晶与流向 Boss 的供能流丝）。 */
+    private static void buildPrayerManaNodeStructure(ServerLevel level, RoomDevices.DeviceView d) {
+        set(level, d.x(), d.y(), d.z(), Blocks.CALCITE);
+        set(level, d.x(), d.y() + 1, d.z(), Blocks.SEA_LANTERN);
+        set(level, d.x(), d.y() + 2, d.z(), Blocks.AIR);
+    }
+
+    private static void refreshPrayerManaNode(ServerLevel level, RoomDevices.DeviceView d) {
+        boolean disrupted = d.state() == RoomDevices.DeviceState.NODE_DISRUPTED;
+        set(level, d.x(), d.y(), d.z(), disrupted ? Blocks.POLISHED_DEEPSLATE : Blocks.CALCITE);
+        set(level, d.x(), d.y() + 1, d.z(), disrupted ? Blocks.GRAY_CONCRETE : Blocks.SEA_LANTERN);
+    }
+
     // ================================================================ 隐藏式 Light Block 氛围照明
 
     private static void placeAmbientLighting(ServerLevel level, RoomPlan.RoomKind kind) {
@@ -1432,6 +1729,22 @@ public final class RoomBuilder {
             setLightIfAir(level, 11, 68, -2, softLight);
             setLightIfAir(level, -11, 68, 8, softLight);
             setLightIfAir(level, 11, 68, 8, softLight);
+        } else if (kind == RoomPlan.RoomKind.BOSS_ARBITER) {
+            // B1 终端裁决庭：中庭决斗区与三座 +3 终端高台聚光清晰可读。
+            setLightIfAir(level, 0, 70, -4, accentLight);
+            setLightIfAir(level, 0, 69, 4, softLight);
+            setLightIfAir(level, -11, 71, 0, accentLight);
+            setLightIfAir(level, 11, 71, 0, accentLight);
+            setLightIfAir(level, 0, 71, -11, accentLight);
+            setLightIfAir(level, -11, 69, 6, softLight);
+            setLightIfAir(level, 11, 69, 6, softLight);
+        } else if (kind == RoomPlan.RoomKind.BOSS_PRAYER) {
+            // B2 无声圣堂：中央圣坛神圣冷白顶光 + 三座三角节点高亮聚焦。
+            setLightIfAir(level, 0, 71, -2, accentLight);
+            setLightIfAir(level, 0, 70, -8, accentLight);
+            setLightIfAir(level, -7, 70, 3, accentLight);
+            setLightIfAir(level, 7, 70, 3, accentLight);
+            setLightIfAir(level, 0, 69, 7, softLight);
         }
     }
 

@@ -129,6 +129,8 @@ public final class ThreatBudget {
             case M11_SCAVENGER -> "M11";
             case M3_STRIKER -> "M3";
             case PASSIVE_PATIENT -> "PASSIVE";
+            case B1_ARBITER -> "B1";
+            case B2_PRAYER -> "B2";
         };
     }
 }

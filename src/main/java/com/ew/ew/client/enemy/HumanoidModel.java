@@ -315,10 +315,144 @@ public class HumanoidModel extends net.minecraft.client.model.HumanoidModel<Huma
                 this.leftArm.xRot = 0.35F - 0.65F * cut;
                 this.leftArm.zRot = -0.20F;
             }
+            // ------------------------------------------------ S31 B1 Relc 终端仲裁机 & B2 无声祷告者
+            case ARBITER_HEAVY_SWEEP -> {
+                // B1 重刃大弧横劈（±75°）：前 70% 双手高举巨剑后扭腰蓄势，后 30% 重压斩落！
+                float p = Mth.clamp(state.poseAge / Math.max(1.0F, (float) state.windupTicks), 0.0F, 1.0F);
+                float wind = smooth(p / 0.70F);
+                float slam = smooth((p - 0.70F) / 0.30F);
+                poseTorso(-0.18F * wind + 0.48F * slam, 0.62F * wind - 1.32F * slam);
+                this.rightArm.xRot = -0.55F - 2.15F * wind + 2.35F * slam;
+                this.rightArm.yRot = 0.45F * wind - 1.35F * slam;
+                this.rightArm.zRot = 0.35F * wind - 0.70F * slam;
+                this.leftArm.xRot = -0.45F - 1.95F * wind + 2.10F * slam;
+                this.leftArm.yRot = -0.30F * wind + 0.65F * slam;
+                this.leftArm.zRot = -0.24F;
+                this.rightLeg.zRot = 0.16F;
+                this.leftLeg.zRot = -0.16F;
+            }
+            case ARBITER_STRIKER_DASH -> {
+                // B1 速袭三连突进（t=8/16/24 三连斩）：前倾压低重心，双臂交替高速挥刃。
+                float sub = (state.poseAge % 8.0F) / 8.0F;
+                float dir = (((int) (state.poseAge / 8.0F)) & 1) == 0 ? 1.0F : -1.0F;
+                float swing = smooth(sub);
+                poseTorso(0.32F, dir * (0.42F - 0.88F * swing));
+                this.head.xRot -= 0.18F;
+                this.rightArm.xRot = -1.60F + 1.45F * swing;
+                this.rightArm.yRot = dir * (0.70F - 1.45F * swing);
+                this.rightArm.zRot = 0.28F;
+                this.leftArm.xRot = -0.40F - 0.85F * swing;
+                this.leftArm.zRot = -0.30F;
+                this.rightLeg.xRot = legSwing * 1.25F;
+                this.leftLeg.xRot = -legSwing * 1.25F;
+            }
+            case ARBITER_BOW_LOCK -> {
+                // B1 长弓模块：威严机械狙击站姿，右臂前平举光弓，左臂随锁定进度拉满光弦。
+                float draw = switch (state.lockStage) {
+                    case DETECT -> 0.30F;
+                    case LOCKING -> smooth(state.lockProgress);
+                    case CONFIRMED -> 1.0F;
+                    default -> 0.45F;
+                };
+                poseTorso(-0.10F, 0.24F);
+                this.rightArm.xRot = -1.48F - 0.06F * draw;
+                this.rightArm.yRot = 0.12F;
+                this.rightArm.zRot = -0.05F;
+                this.leftArm.xRot = Mth.lerp(draw, -1.20F, -1.52F);
+                this.leftArm.yRot = Mth.lerp(draw, -0.24F, -0.58F);
+                this.leftArm.zRot = Mth.lerp(draw, 0.12F, 0.34F);
+                this.rightLeg.xRot = legSwing * 0.65F;
+                this.leftLeg.xRot = -legSwing * 0.65F;
+            }
+            case ARBITER_FEINT_SHIFT -> {
+                // B1 P3 假前摇切招震荡：躯干猛烈错位后仰，双肩机械展开并高频颤动！
+                float jitter = Mth.sin(t * 3.4F) * 0.10F;
+                float p = smooth(Mth.clamp(state.poseAge / 8.0F, 0.0F, 1.0F));
+                poseTorso(-0.22F * p, 0.55F * Mth.sin(p * (float) Math.PI) + jitter);
+                this.rightArm.xRot = -1.15F + jitter * 1.6F;
+                this.rightArm.zRot = 0.62F * p;
+                this.leftArm.xRot = -1.15F - jitter * 1.6F;
+                this.leftArm.zRot = -0.62F * p;
+                this.head.zRot = jitter * 1.2F;
+            }
+            case PRAYER_CHANT -> {
+                // B2 无声圣咏：端庄挺立，双手合十抬于胸前微颤诵经。
+                float pulse = Mth.sin(t * 0.18F);
+                poseTorso(-0.06F + 0.02F * pulse, 0.0F);
+                this.head.xRot = state.xRot * DEG + 0.12F;
+                this.rightArm.xRot = -1.36F + 0.05F * pulse;
+                this.rightArm.yRot = -0.48F;
+                this.rightArm.zRot = -0.18F;
+                this.leftArm.xRot = -1.36F + 0.05F * pulse;
+                this.leftArm.yRot = 0.48F;
+                this.leftArm.zRot = 0.18F;
+                this.rightLeg.xRot = legSwing * 0.45F;
+                this.leftLeg.xRot = -legSwing * 0.45F;
+            }
+            case PRAYER_RING -> {
+                // B2 圣环展开（4.8 格全向判定）：仰首张开双臂，召唤同心审判光环！
+                float p = smooth(Mth.clamp(state.poseAge / Math.max(1.0F, (float) state.windupTicks), 0.0F, 1.0F));
+                poseTorso(-0.18F * p, 0.0F);
+                this.head.xRot = -0.35F * p;
+                this.rightArm.xRot = Mth.lerp(p, -1.20F, -1.65F);
+                this.rightArm.zRot = Mth.lerp(p, 0.15F, 1.15F);
+                this.leftArm.xRot = Mth.lerp(p, -1.20F, -1.65F);
+                this.leftArm.zRot = Mth.lerp(p, -0.15F, -1.15F);
+                this.rightLeg.xRot = -0.06F;
+                this.leftLeg.xRot = 0.06F;
+            }
+            case PRAYER_SACRIFICE -> {
+                // B2 断供空蓝献祭透支：剧烈仰身后弓、高频战栗，双手掩面烧理智换法力！
+                float jitter = Mth.sin(t * 3.1F);
+                float p = smooth(Mth.clamp(state.poseAge / Math.max(1.0F, (float) state.windupTicks), 0.0F, 1.0F));
+                poseTorso(-0.26F * p + 0.03F * jitter, 0.04F * jitter);
+                this.head.xRot = -0.42F * p;
+                this.head.zRot = 0.11F * jitter;
+                this.rightArm.xRot = -2.05F + 0.08F * jitter;
+                this.rightArm.yRot = -0.42F;
+                this.rightArm.zRot = 0.25F;
+                this.leftArm.xRot = -2.05F - 0.08F * jitter;
+                this.leftArm.yRot = 0.42F;
+                this.leftArm.zRot = -0.25F;
+            }
+            case PRAYER_FERAL_RAMPAGE -> {
+                // B2 彻底异化（弑信者路线）：落地弓背 30°、歪头狂扑，双臂交错猛烈撕抓！
+                float claw = Mth.sin(t * 1.45F);
+                poseTorso(0.50F, 0.24F * claw);
+                this.head.xRot = state.xRot * DEG - 0.30F;
+                this.head.zRot = 0.14F * Mth.sin(t * 0.9F);
+                this.rightArm.xRot = -1.35F + 0.85F * claw;
+                this.rightArm.yRot = 0.32F * claw;
+                this.rightArm.zRot = 0.28F;
+                this.leftArm.xRot = -1.35F - 0.85F * claw;
+                this.leftArm.yRot = -0.32F * claw;
+                this.leftArm.zRot = -0.28F;
+                this.rightLeg.xRot = legSwing * 1.35F;
+                this.leftLeg.xRot = -legSwing * 1.35F;
+            }
             default -> {
-                // IDLE：自然站立 / 行走。
-                this.rightArm.xRot = 0.04F * Mth.sin(t * 0.09F);
-                this.leftArm.xRot = -0.04F * Mth.sin(t * 0.09F);
+                // IDLE：双 Boss 保留专属威严待机姿态，普通怪自然站立 / 行走。
+                if (kind == EnemyKind.B2_PRAYER && !state.prayerMutated) {
+                    float breath = Mth.sin(t * 0.11F);
+                    poseTorso(-0.04F + 0.015F * breath, 0.0F);
+                    this.rightArm.xRot = -1.08F + 0.03F * breath;
+                    this.rightArm.yRot = -0.42F;
+                    this.leftArm.xRot = -1.08F + 0.03F * breath;
+                    this.leftArm.yRot = 0.42F;
+                    this.rightLeg.xRot = legSwing * 0.40F;
+                    this.leftLeg.xRot = -legSwing * 0.40F;
+                } else if (kind == EnemyKind.B1_ARBITER) {
+                    poseTorso(0.06F, -0.10F);
+                    this.rightArm.xRot = -0.36F + 0.06F * Mth.sin(t * 0.10F);
+                    this.rightArm.zRot = 0.14F;
+                    this.leftArm.xRot = -0.16F - 0.22F * legSwing;
+                    this.leftArm.zRot = -0.14F;
+                    this.rightLeg.xRot = legSwing * 0.78F;
+                    this.leftLeg.xRot = -legSwing * 0.78F;
+                } else {
+                    this.rightArm.xRot = 0.04F * Mth.sin(t * 0.09F);
+                    this.leftArm.xRot = -0.04F * Mth.sin(t * 0.09F);
+                }
             }
         }
     }

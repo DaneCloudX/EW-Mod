@@ -2,6 +2,7 @@ package com.ew.ew.trial.room;
 
 import com.ew.ew.enemy.EnemyProfile;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.enemy.BossBrain;
 import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.net.RoomDevicesPayload;
 import com.ew.ew.player.PlayerStats;
@@ -105,6 +106,13 @@ public final class RoomRuntime {
     private RunBuildState buildState;
     /** 可选测试 / 外部升级回调；仅在未注入 RunBuildState 时兜底。 */
     private Consumer<ServerPlayer> buildUpgradeHandler;
+    /** S31 B2 终局判定：Boss 死亡当 tick 锁死路线；B1 保持 PENDING。 */
+    private BossBrain.Prayer.EndingRoute bossEnding = BossBrain.Prayer.EndingRoute.PENDING;
+    private double bossEndingSanity;
+    private int bossEndingNodes;
+    /** S31 B2 信徒召唤：整场最多 2 只，P1/P2 周期性补足；异化后停止。 */
+    private int bossAcolytesSpawned;
+    private int bossSummonCooldown = 80;
 
     private Outcome outcome = Outcome.ONGOING;
     private boolean cleared;
@@ -249,6 +257,24 @@ public final class RoomRuntime {
         return eventAmbushKind;
     }
 
+    public boolean isBossRoom() {
+        return spec.kind() == RoomPlan.RoomKind.BOSS_ARBITER
+                || spec.kind() == RoomPlan.RoomKind.BOSS_PRAYER;
+    }
+
+    /** S31 B2 死亡当 tick 锁死的终局路线；B1 始终 PENDING。 */
+    public BossBrain.Prayer.EndingRoute bossEndingRoute() {
+        return bossEnding;
+    }
+
+    public double bossEndingSanity() {
+        return bossEndingSanity;
+    }
+
+    public int bossEndingNodes() {
+        return bossEndingNodes;
+    }
+
     /**
      * S30 低理智手动标点入口：委托纯逻辑状态机 addScoutPing，并立刻同步新的 DeviceView 列表。
      */
@@ -338,6 +364,12 @@ public final class RoomRuntime {
         if (spec.kind() == RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
             tickR4Caches();
         }
+        if (spec.kind() == RoomPlan.RoomKind.BOSS_PRAYER) {
+            TrialHumanoid boss = bossOfKind(EnemyKind.B2_PRAYER);
+            if (boss != null) {
+                boss.prayerBrain().setActiveNodes(devices.activeManaNodeCount());
+            }
+        }
         commit();
     }
 
@@ -371,6 +403,9 @@ public final class RoomRuntime {
                 mob.setScavengerConsumeHandler(this::onScavengerConsume);
                 mob.setScavengerDoubleLootHandler(this::onScavengerDoubleLoot);
             }
+        }
+        if (kind == EnemyKind.B1_ARBITER) {
+            mob.setBreakerSlamHandler(this::onBreakerSlam);
         }
         return mob;
     }
@@ -432,14 +467,45 @@ public final class RoomRuntime {
                 return fail("敌人异常离场");
             }
         }
+        boolean bossDied = false;
+        if (isBossRoom()) {
+            for (Mob mob : wave) {
+                if (!(mob instanceof TrialHumanoid humanoid) || !humanoid.isBoss()
+                        || !(humanoid.isDeadOrDying() || humanoid.isRemoved())) {
+                    continue;
+                }
+                bossDied = true;
+                if (humanoid.getKind() == EnemyKind.B2_PRAYER
+                        && bossEnding == BossBrain.Prayer.EndingRoute.PENDING) {
+                    bossEnding = humanoid.prayerBrain().resolveOnDeath(
+                            humanoid.vitals().sanity());
+                    bossEndingSanity = humanoid.vitals().sanity();
+                    bossEndingNodes = devices.activeManaNodeCount();
+                }
+            }
+        }
         wave.removeIf(mob -> mob.isDeadOrDying() || mob.isRemoved());
         // 被动人形可以自然死亡 / 被外部清理；永远不参与「敌人异常离场」判负。
         passives.removeIf(mob -> mob.isDeadOrDying() || mob.isRemoved());
+        // S31：Boss 一击杀即通关，立即清退残余信徒，绝不因小怪卡关。
+        if (bossDied) {
+            return safeClear();
+        }
+        TrialHumanoid prayerBoss = spec.kind() == RoomPlan.RoomKind.BOSS_PRAYER
+                ? bossOfKind(EnemyKind.B2_PRAYER) : null;
+        if (prayerBoss != null) {
+            devices.setBossNodesDisruptable(
+                    prayerBoss.prayerBrain().phase() != BossBrain.Phase.PHASE_1);
+        }
 
         // 2) 状态机：R1 读条 / R2 四态供能 / M12 敌怪靠近触发。
         RoomDevices.Events events = devices.tick(level.getGameTime(), probe);
         apply(events);
         commit();
+
+        if (spec.kind() == RoomPlan.RoomKind.BOSS_PRAYER) {
+            tickPrayerBossMechanics(prayerBoss);
+        }
 
         // S29：M11 每 tick 只跟踪最近的 CACHE_AVAILABLE；破拆 / 拾取永远不参与 R4 清场判定。
         tickR4Caches();
@@ -508,6 +574,7 @@ public final class RoomRuntime {
             case EVENT_CHAMBER -> objectiveComplete && waveEmpty;
             case R4_FREIGHT_SHAFT -> waveEmpty;
             case R6_COGNITION_CORRIDOR -> waveEmpty;
+            case BOSS_ARBITER, BOSS_PRAYER -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -532,6 +599,7 @@ public final class RoomRuntime {
                     && (!allRecordsCollected || waveEmpty);
             case R4_FREIGHT_SHAFT -> waveEmpty;
             case R6_COGNITION_CORRIDOR -> waveEmpty;
+            case BOSS_ARBITER, BOSS_PRAYER -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -672,6 +740,7 @@ public final class RoomRuntime {
                     && (!eventAmbushPending || waveEmpty);
             case R4_FREIGHT_SHAFT -> waveEmpty;
             case R6_COGNITION_CORRIDOR -> waveEmpty;
+            case BOSS_ARBITER, BOSS_PRAYER -> waveEmpty;
             default -> waveEmpty;
         };
     }
@@ -702,9 +771,55 @@ public final class RoomRuntime {
         }
     }
 
+    private TrialHumanoid bossOfKind(EnemyKind kind) {
+        for (Mob mob : wave) {
+            if (mob instanceof TrialHumanoid humanoid && humanoid.isAlive()
+                    && humanoid.getKind() == kind) {
+                return humanoid;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * S31 B2 实时机制：节点数镜像到 Prayer 状态机；每存活节点 +1.2 MP/t；
+     * P1/P2 周期性召唤最多 2 只低阶信徒（先 M6_ERODER 再 M4_CASTER），异化/P3 后停止。
+     */
+    private void tickPrayerBossMechanics(TrialHumanoid boss) {
+        if (boss == null || !boss.isAlive()) {
+            return;
+        }
+        int nodes = devices.activeManaNodeCount();
+        boss.prayerBrain().setActiveNodes(nodes);
+        boolean mutated = boss.prayerBrain().isMutated() || boss.isMutated();
+        if (mutated) {
+            return;
+        }
+        if (nodes > 0) {
+            boss.vitals().addMana(nodes * BossBrain.Prayer.NODE_MANA_PER_TICK);
+        }
+        if (boss.prayerBrain().phase() == BossBrain.Phase.PHASE_3
+                || bossAcolytesSpawned >= BossBrain.Prayer.MAX_ACOLYTES) {
+            return;
+        }
+        if (--bossSummonCooldown > 0) {
+            return;
+        }
+        bossSummonCooldown = 100;
+        boolean west = bossAcolytesSpawned == 0;
+        RoomPlan.Point at = west ? RoomPlan.B2_ACOLYTE_WEST : RoomPlan.B2_ACOLYTE_EAST;
+        EnemyKind kind = west ? EnemyKind.M6_ERODER : EnemyKind.M4_CASTER;
+        TrialHumanoid acolyte = spawnHumanoid(kind, at.x(), at.y(), at.z());
+        if (acolyte != null) {
+            wave.add(acolyte);
+            bossAcolytesSpawned++;
+        }
+    }
+
     /** M10 重砸落点：只切白名单预设状态并刷新快照，绝不调用原版自由爆炸。 */
     private void onBreakerSlam(TrialHumanoid breaker, Vec3 impact) {
-        if (stopped || spec.kind() != RoomPlan.RoomKind.R4_FREIGHT_SHAFT) {
+        if (stopped || (spec.kind() != RoomPlan.RoomKind.R4_FREIGHT_SHAFT
+                && spec.kind() != RoomPlan.RoomKind.BOSS_ARBITER)) {
             return;
         }
         RoomDevices.Events events = devices.onBreakerSlam(impact.x, impact.y, impact.z);
@@ -721,9 +836,21 @@ public final class RoomRuntime {
         level.playSound(null, impact.x, impact.y, impact.z,
                 SoundEvents.STONE_BREAK, SoundSource.BLOCKS, 1.0F, 0.78F);
         if (owner != null && owner.isAlive()) {
-            owner.sendSystemMessage(Component.literal("§6崩塌 §8· §f脆弱结构已破拆（"
-                    + devices.brokenStructureCount() + "/" + devices.totalBreakableCount()
-                    + "）· 隐藏资源点已解封"));
+            if (spec.kind() == RoomPlan.RoomKind.BOSS_ARBITER) {
+                int brokenPillars = 0;
+                for (RoomDevices.DeviceView v : devices.views()) {
+                    if (v.type() == RoomDevices.DeviceType.B1_COVER_PILLAR
+                            && v.state() == RoomDevices.DeviceState.STRUCTURE_BROKEN) {
+                        brokenPillars++;
+                    }
+                }
+                owner.sendSystemMessage(Component.literal("§6崩塌 §8· §f白名单掩体柱已砸塌（"
+                        + brokenPillars + "/6）"));
+            } else {
+                owner.sendSystemMessage(Component.literal("§6崩塌 §8· §f脆弱结构已破拆（"
+                        + devices.brokenStructureCount() + "/" + devices.totalBreakableCount()
+                        + "）· 隐藏资源点已解封"));
+            }
         }
     }
 
@@ -910,6 +1037,23 @@ public final class RoomRuntime {
             }
         }
 
+        // S31 B1 终端：成功启动的模块封锁交给 BossBrain，并重置其解析护甲、播放系统锁闭音。
+        for (RoomDevices.ModuleLock lock : events.moduleLocks()) {
+            BossBrain.Arbiter.Module[] modules = BossBrain.Arbiter.Module.values();
+            if (lock.moduleOrdinal() < 0 || lock.moduleOrdinal() >= modules.length) {
+                continue;
+            }
+            TrialHumanoid boss = bossOfKind(EnemyKind.B1_ARBITER);
+            if (boss != null && boss.lockArbiterModule(modules[lock.moduleOrdinal()])) {
+                ServerPlayer player = playerById(lock.playerId());
+                if (player != null) {
+                    player.sendSystemMessage(Component.literal(
+                            "§5终端仲裁 §8· §f" + modules[lock.moduleOrdinal()].name()
+                                    + " 模块已封锁 240t · 解析层数清零"));
+                }
+            }
+        }
+
         // S28 事件选项：立即效果走 Resolution；跨房修正留在 RunEventState.pending。
         for (RoomDevices.EventSelection selection : events.eventSelections()) {
             EventKind eventKind = EventKind.byOrdinal(selection.eventOrdinal());
@@ -994,6 +1138,12 @@ public final class RoomRuntime {
                         SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.75F, 1.45F);
                 case TERMINAL_TRIGGERED -> level.playSound(null, x, y, z,
                         SoundEvents.RAVAGER_ROAR, SoundSource.HOSTILE, 0.75F, 1.15F);
+                case NODE_DISRUPTED -> {
+                    level.playSound(null, x, y, z,
+                            SoundEvents.GLASS_BREAK, SoundSource.BLOCKS, 0.90F, 0.95F);
+                    level.playSound(null, x, y, z,
+                            SoundEvents.BEACON_DEACTIVATE, SoundSource.BLOCKS, 0.85F, 0.80F);
+                }
                 default -> {
                 }
             }

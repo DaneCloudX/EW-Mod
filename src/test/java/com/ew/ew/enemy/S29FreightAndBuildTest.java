@@ -44,7 +44,7 @@ class S29FreightAndBuildTest {
 
     @Test
     void s29EnemyProfilesPosesVariantAndZeroManaRulesAreFrozen() {
-        assertEquals(18, EnemyKind.values().length);
+        assertEquals(20, EnemyKind.values().length);
         assertEntry(EnemyKind.M10_BREAKER, 68.0D, 0.20D, 13.0D, 0, 22, 30,
                 3.6D, 3.2D);
         assertEntry(EnemyKind.M11_SCAVENGER, 28.0D, 0.34D, 5.0D, 0, 10, 16,
@@ -315,9 +315,15 @@ class S29FreightAndBuildTest {
         }
         assertTrue(sawFreight && sawPower, "deterministic 50/50 vault rotation");
         for (TrialRun.Room site : List.of(TrialRun.Room.ENTRY, TrialRun.Room.RELAY,
-                TrialRun.Room.INFIRMARY, TrialRun.Room.NEST, TrialRun.Room.CORE)) {
+                TrialRun.Room.INFIRMARY, TrialRun.Room.NEST)) {
             assertEquals(RoomPlan.forSite(site), RoomPlan.resolveSiteKind(site, 17L));
         }
+        assertEquals(RoomPlan.RoomKind.LEGACY,
+                RoomPlan.forSite(TrialRun.Room.CORE), "S31 keeps CORE legacy forSite contract");
+        assertTrue(RoomPlan.resolveSiteKind(TrialRun.Room.CORE, 17L)
+                == RoomPlan.RoomKind.BOSS_ARBITER
+                || RoomPlan.resolveSiteKind(TrialRun.Room.CORE, 17L)
+                == RoomPlan.RoomKind.BOSS_PRAYER);
         RoomPlan.Spec spec = RoomPlan.freightSpec(r4Seed);
         assertEquals(RoomPlan.RoomKind.R4_FREIGHT_SHAFT, spec.kind());
         assertEquals(TrialRun.Room.VAULT, spec.site());

@@ -299,6 +299,8 @@
   "entity.ew.trial_humanoid.m10_breaker": "毁灭者壳 · 崩解者",
   "entity.ew.trial_humanoid.m11_scavenger": "投机者壳 · 拾取者",
   "entity.ew.trial_humanoid.m8_analyzer": "沉思者壳 · 解析者",
+  "entity.ew.trial_humanoid.b1_arbiter": "Relc 终端仲裁机",
+  "entity.ew.trial_humanoid.b2_prayer": "幻信仰 · 无声祷告者",
 
   "ew.event.overdraft.title": "超额授信",
   "ew.event.overdraft.prompt": "接入台检测到透支通道仍处于开放态。",
@@ -345,5 +347,11 @@
 
   "ew.ping.target": "◇ 可疑目标",
   "ew.ping.mutation": "◇ 即将异化",
-  "ew.ping.device": "◇ 异常装置"
+  "ew.ping.device": "◇ 异常装置",
+
+  "ew.boss.b1.title": "Relc · 终端仲裁机",
+  "ew.boss.b2.title": "幻信仰 · 无声祷告者",
+  "ew.boss.b2.title_mutated": "失控异化 · 无声祷告者",
+  "ew.boss.b2.ending.lucid": "止祷者 · 静祷遗核",
+  "ew.boss.b2.ending.mutated": "弑信者 · 裂信残核"
 }

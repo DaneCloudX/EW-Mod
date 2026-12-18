@@ -49,7 +49,11 @@ public final class EnemyProfile {
         /** S29 投机者壳·拾取者：抢夺场地临时资源并限时强化。 */
         M11_SCAVENGER("m11_scavenger", true),
         /** S30 沉思者壳·解析者：紫阶自适应解析护法的 M8 首领前哨。 */
-        M8_ANALYZER("m8_analyzer", true);
+        M8_ANALYZER("m8_analyzer", true),
+        /** S31 第一幕压轴 Boss B1：Relc 终端仲裁机（三重模块 + 自适应解析护甲）。 */
+        B1_ARBITER("b1_arbiter", true),
+        /** S31 第一幕压轴 Boss B2：幻信仰·无声祷告者（断供献祭与双结局）。 */
+        B2_PRAYER("b2_prayer", true);
 
         private final String id;
         private final boolean implemented;
@@ -79,7 +83,12 @@ public final class EnemyProfile {
         /** 世界观里的 0 MP 人造人；M3 纤瘦，不参与 M2 专属的 1.22x 体型放大。 */
         public boolean isZeroManaAutomaton() {
             return this == M2_HEAVY || this == M2_OPPORTUNIST || this == M3_STRIKER
-                    || this == M7_ARCHER || this == M7_EMPTY_STRING;
+                    || this == M7_ARCHER || this == M7_EMPTY_STRING || this == B1_ARBITER;
+        }
+
+        /** S31 两名第一幕压轴多阶段 Boss。 */
+        public boolean isBoss() {
+            return this == B1_ARBITER || this == B2_PRAYER;
         }
 
         /** 非敌对被动人形：不计入敌对存活数，也不主动索敌。 */
@@ -153,7 +162,23 @@ public final class EnemyProfile {
         /** M11 拾取者：10t 灵巧突刺斩击。 */
         SCAVENGER_STRIKE,
         /** M8 解析者：紫阶解析施法前摇。 */
-        ANALYZER_CAST;
+        ANALYZER_CAST,
+        /** B1 重刃模块：18t 霸体蓄力后的 ±75° 重斩 / P3 砸柱。 */
+        ARBITER_HEAVY_SWEEP,
+        /** B1 速袭模块：机械双响后的 3 段突进连斩。 */
+        ARBITER_STRIKER_DASH,
+        /** B1 长弓模块：折叠长弓的双拍锁定。 */
+        ARBITER_BOW_LOCK,
+        /** B1 P3 假前摇切招（8t，随后至少 12t 真前摇）。 */
+        ARBITER_FEINT_SHIFT,
+        /** B2 异化后的无差别狂暴冲锋。 */
+        PRAYER_FERAL_RAMPAGE,
+        /** B2 紫阶颂唱连射。 */
+        PRAYER_CHANT,
+        /** B2 20t 环形禁区预警。 */
+        PRAYER_RING,
+        /** B2 断供后的献祭祷告。 */
+        PRAYER_SACRIFICE;
 
         public static CombatPose byName(String raw) {
             if (raw != null) {
@@ -167,7 +192,9 @@ public final class EnemyProfile {
         }
 
         public boolean isCast() {
-            return this == CAST_NORMAL || this == CAST_OVERDRAFT || this == ANALYZER_CAST;
+            return this == CAST_NORMAL || this == CAST_OVERDRAFT || this == ANALYZER_CAST
+                    || this == PRAYER_CHANT || this == PRAYER_RING
+                    || this == PRAYER_SACRIFICE;
         }
     }
 
@@ -275,6 +302,12 @@ public final class EnemyProfile {
         // S30 M8_ANALYZER：56 HP / 0.22 移速 / 5.0 紫阶法术 / 120 MP / 紫阶 tier2 / 20t 前摇 / 24t 冷却。
         put(new Entry(EnemyKind.M8_ANALYZER, 56.0D, 0.22D, 0.0D, 5.0D, 120.0D, 120.0D, 100.0D, 2,
                 20, 24, 0.0D, 0.0D, 30.0D, 16.0D, 0.6D));
+        // S31 B1_ARBITER：260 HP / 0.23 移速 / 14.0 重刃 / 0 MP 人造人 / 18t 前摇 / 28t 冷却 / 4.2 格 / 3.6 格。
+        put(new Entry(EnemyKind.B1_ARBITER, 260.0D, 0.23D, 14.0D, 0.0D, 0.0D, 0.0D, 100.0D, 0,
+                18, 28, 4.2D, 3.6D, 0.0D, 22.0D, 0.0D));
+        // S31 B2_PRAYER：240 HP / 0.20 移速 / 9.0 近战 / 6.5 紫阶法术 / 160 MP / 20t 前摇 / 24t 冷却。
+        put(new Entry(EnemyKind.B2_PRAYER, 240.0D, 0.20D, 9.0D, 6.5D, 160.0D, 160.0D, 100.0D, 2,
+                20, 24, 3.2D, 2.8D, 40.0D, 18.0D, 0.0D));
     }
 
     private static void put(Entry entry) {

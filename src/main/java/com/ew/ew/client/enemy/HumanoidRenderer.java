@@ -48,6 +48,8 @@ public final class HumanoidRenderer
     private static final Identifier BREAKER = texture("trial_breaker");
     private static final Identifier SCAVENGER = texture("trial_scavenger");
     private static final Identifier ANALYZER = texture("trial_analyzer");
+    private static final Identifier ARBITER = texture("trial_arbiter");
+    private static final Identifier PRAYER_BOSS = texture("trial_prayer_boss");
 
     public HumanoidRenderer(EntityRendererProvider.Context context) {
         super(context, new HumanoidModel(context.bakeLayer(HumanoidModel.LAYER_LOCATION)), 0.52F);
@@ -92,6 +94,10 @@ public final class HumanoidRenderer
         state.mutated = (state.flags & TrialHumanoid.FLAG_MUTATED) != 0;
         state.casting = state.pose.isCast();
         state.guarding = entity.isGuarding();
+        state.bossPhase = entity.getBossPhase();
+        state.arbiterModule = entity.getArbiterModule();
+        state.prayerMutated = entity.isPrayerMutated();
+        state.prayerOverdrafting = entity.isPrayerOverdrafting();
         double yaw = Math.toRadians(entity.yBodyRot);
         state.slideSide = entity.getDeltaMovement().x * Math.cos(yaw)
                 + entity.getDeltaMovement().z * Math.sin(yaw) < 0 ? -1F : 1F;
@@ -120,6 +126,8 @@ public final class HumanoidRenderer
             case M10_BREAKER -> BREAKER;
             case M11_SCAVENGER -> SCAVENGER;
             case M8_ANALYZER -> ANALYZER;
+            case B1_ARBITER -> ARBITER;
+            case B2_PRAYER -> PRAYER_BOSS;
             default -> RELC;
         };
     }
@@ -129,10 +137,14 @@ public final class HumanoidRenderer
      * 碰撞箱 / 受击判定仍用接地坐标，近战玩家在平地可以直接砍中。
      */
     public static float hoverOffset(HumanoidState state) {
-        if (state.kind != EnemyKind.M5_SUPPORT) {
-            return 0.0F;
+        if (state.kind == EnemyKind.M5_SUPPORT) {
+            return 0.5F + 0.06F * Mth.sin(state.ageInTicks * 0.12F);
         }
-        return 0.5F + 0.06F * Mth.sin(state.ageInTicks * 0.12F);
+        if (state.kind == EnemyKind.B2_PRAYER && !state.prayerMutated) {
+            // B2 未异化时离地微浮展现静默圣职威严；异化瞬间落地变为俯冲狂袭姿态。
+            return 0.18F + 0.05F * Mth.sin(state.ageInTicks * 0.10F);
+        }
+        return 0.0F;
     }
 
     // ------------------------------------------------------------ 头顶理智条
@@ -170,7 +182,7 @@ public final class HumanoidRenderer
      * 一旦理智开始掉落（透支体 < 99.5%，或常规体 < 70%）即清晰显示。
      */
     public static boolean shouldDrawSanityBar(HumanoidState state) {
-        if (state.isInvisible || !state.hasSanity) {
+        if (state.isInvisible || !state.hasSanity || state.kind.isBoss()) {
             return false;
         }
         if (state.overdraft) {

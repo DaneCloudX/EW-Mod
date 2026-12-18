@@ -1,5 +1,7 @@
 package com.ew.ew.client.enemy;
 
+import com.ew.ew.enemy.BossBrain;
+import com.ew.ew.enemy.EnemyProfile.CombatPose;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
@@ -53,6 +55,27 @@ public final class EnemyWeaponLayer extends RenderLayer<HumanoidState, HumanoidM
         poseStack.translate(side / 16.0F, 2.0F / 16.0F, -10.0F / 16.0F);
 
         EnemyKind kind = state.kind;
+        if (kind == EnemyKind.B1_ARBITER) {
+            // B1 长弓模块收起巨剑，交由 EnemyEffects 的 3D 机械光弓主导剪影；重刃/速袭按模块变形。
+            if (state.arbiterModule == BossBrain.Arbiter.Module.BOW
+                    || state.pose == CombatPose.ARBITER_BOW_LOCK) {
+                poseStack.popPose();
+                return;
+            }
+            if (state.arbiterModule == BossBrain.Arbiter.Module.STRIKER
+                    || state.pose == CombatPose.ARBITER_STRIKER_DASH) {
+                if (state.pose == CombatPose.ARBITER_STRIKER_DASH) {
+                    poseStack.mulPose(Axis.XP.rotationDegrees(155.0F));
+                }
+                poseStack.scale(0.65F, 1.18F, 1.18F);
+            } else {
+                // HEAVY：配合 2.05x 体型构成极具压迫感的终端处刑重刃
+                poseStack.scale(1.45F, 1.45F, 1.45F);
+            }
+            item.submit(poseStack, collector, lightCoords, OverlayTexture.NO_OVERLAY, state.outlineColor);
+            poseStack.popPose();
+            return;
+        }
         if (kind == EnemyKind.M6_ERODER || kind == EnemyKind.M6_HOLLOW) {
             submitScythe(poseStack, collector, lightCoords, state, item);
             poseStack.popPose();

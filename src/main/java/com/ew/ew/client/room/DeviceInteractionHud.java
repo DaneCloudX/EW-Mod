@@ -2,6 +2,9 @@ package com.ew.ew.client.room;
 
 import com.ew.ew.client.HudKit;
 import com.ew.ew.config.EWClientConfig;
+import com.ew.ew.enemy.BossBrain;
+import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.trial.RunEventState;
 import com.ew.ew.trial.room.RoomDevices;
 import com.ew.ew.trial.room.RoomDevices.DeviceState;
@@ -14,10 +17,12 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.gui.GuiLayer;
@@ -89,6 +94,12 @@ public final class DeviceInteractionHud implements GuiLayer {
         int totalCaches = 0;
         int switchesOpened = 0;
         int totalSwitches = 0;
+        int lockedTerminals = 0;
+        int totalBossTerminals = 0;
+        int intactPillars = 0;
+        int totalPillars = 0;
+        int activeManaNodes = 0;
+        int totalManaNodes = 0;
         DeviceView latestPing = null;
         int disabledNow = 0;
         DeviceView channeling = null;
@@ -124,6 +135,22 @@ public final class DeviceInteractionHud implements GuiLayer {
                 if (d.state() == DeviceState.SWITCH_TRIGGERED) switchesOpened++;
             } else if (d.type() == DeviceType.SCOUT_PING && d.state() == DeviceState.PING_ACTIVE) {
                 latestPing = d;
+            } else if (d.type() == DeviceType.B1_MODULE_TERMINAL) {
+                totalBossTerminals++;
+                if (d.state() == DeviceState.LOCK_ACTIVE) lockedTerminals++;
+            } else if (d.type() == DeviceType.B1_COVER_PILLAR) {
+                totalPillars++;
+                if (d.state() == DeviceState.STRUCTURE_INTACT) intactPillars++;
+            } else if (d.type() == DeviceType.B2_MANA_NODE) {
+                totalManaNodes++;
+                if (d.state() == DeviceState.NODE_DISRUPTED) {
+                    disabledNow++;
+                } else {
+                    activeManaNodes++;
+                    if (d.state() == DeviceState.CHANNELING && d.targetEntityId() == player.getId()) {
+                        channeling = d;
+                    }
+                }
             }
         }
         int counterDone = totalAltars > 0 ? altarsDisrupted : records;
@@ -146,6 +173,17 @@ public final class DeviceInteractionHud implements GuiLayer {
         } else if (totalSwitches > 0) {
             String summary = "◇ 认知机关 " + switchesOpened + "/" + totalSwitches;
             g.text(font, summary, g.guiWidth() - font.width(summary) - 9, 9, 0xE6C696FF, true);
+            lastRecords = -1;
+            recordFlashUntil = 0;
+        } else if (totalBossTerminals > 0) {
+            String summary = "◇ 模块封锁 " + lockedTerminals + "/2 · 掩体柱 " + intactPillars + "/" + totalPillars;
+            g.text(font, summary, g.guiWidth() - font.width(summary) - 9, 9, 0xE6FFD97D, true);
+            lastRecords = -1;
+            recordFlashUntil = 0;
+        } else if (totalManaNodes > 0) {
+            String summary = "◇ 供能节点 " + activeManaNodes + "/" + totalManaNodes;
+            g.text(font, summary, g.guiWidth() - font.width(summary) - 9, 9,
+                    activeManaNodes > 0 ? 0xE6AEEBFF : 0xE6FFBC6B, true);
             lastRecords = -1;
             recordFlashUntil = 0;
         } else {
@@ -253,7 +291,53 @@ public final class DeviceInteractionHud implements GuiLayer {
             case SCOUT_PING -> {
                 // 标点纯展示，不拦截准星交互。
             }
+            case B1_MODULE_TERMINAL -> {
+                String modName = switch (aimed.visualFlags() & 3) {
+                    case 1 -> "速袭";
+                    case 2 -> "长弓";
+                    default -> "重刃";
+                };
+                if (aimed.state() == DeviceState.LOCK_AVAILABLE) {
+                    String tip = "◇ [右键] 封锁" + modName + "模块 (12s · 重置解析层)";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xF0FFD97D, true);
+                } else {
+                    int secs = Math.max(1, (aimed.interactionTicks() + 19) / 20);
+                    String tip = "✓ " + modName + "模块已封锁 · 剩余 " + secs + "s";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xE6FFE699, true);
+                }
+            }
+            case B1_COVER_PILLAR -> {
+                if (aimed.state() == DeviceState.STRUCTURE_INTACT) {
+                    String tip = "◇ 战术掩体柱 · 可挡长弓锁定（P3 可被重劈破拆）";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xD8D4DCE6, true);
+                }
+            }
+            case B2_MANA_NODE -> {
+                if (aimed.state() == DeviceState.NODE_DISRUPTED) {
+                    String tip = "✓ 供能节点已永久断供";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xAA8896A6, true);
+                } else if (isPrayerBossInPhase1(mc.level)) {
+                    String tip = "◇ P1 节点护盾中 · 压低至 70% 血量后可断供";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xE6C8E2F2, true);
+                } else {
+                    String tip = "◇ [右键] 引导断供精神力节点 (1.0s)";
+                    g.text(font, tip, cx - font.width(tip) / 2, cy + 22, 0xF073ECF3, true);
+                }
+            }
         }
+    }
+
+    private static boolean isPrayerBossInPhase1(ClientLevel level) {
+        if (level == null) {
+            return false;
+        }
+        for (Entity entity : level.entitiesForRendering()) {
+            if (entity instanceof TrialHumanoid th && th.isAlive()
+                    && th.getKind() == EnemyKind.B2_PRAYER) {
+                return th.getBossPhase() == BossBrain.Phase.PHASE_1;
+            }
+        }
+        return false;
     }
 
     private static void renderScoutPingCallout(GuiGraphicsExtractor g, Font font, DeviceView ping) {
@@ -431,7 +515,9 @@ public final class DeviceInteractionHud implements GuiLayer {
             case R4_TEMP_CACHE -> d.state() == DeviceState.CACHE_AVAILABLE;
             case R4_BREAKABLE -> false;
             case R6_HIDDEN_SWITCH -> d.state() == DeviceState.SWITCH_CONCEALED;
-            case SCOUT_PING -> false;
+            case SCOUT_PING, B1_COVER_PILLAR -> false;
+            case B1_MODULE_TERMINAL -> d.state() == DeviceState.LOCK_AVAILABLE;
+            case B2_MANA_NODE -> d.state() == DeviceState.NODE_ACTIVE;
         };
     }
 }

@@ -1,5 +1,6 @@
 package com.ew.ew.client.enemy;
 
+import com.ew.ew.enemy.BossBrain;
 import com.ew.ew.enemy.EnemyProfile.CombatPose;
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
 import com.ew.ew.enemy.EnemyLock;
@@ -45,6 +46,12 @@ public class HumanoidState extends HumanoidRenderState {
     public boolean casting;
     public boolean guarding;
     public float slideSide;
+
+    /** S31 双 Boss 渲染态快照（客户端由 DATA_BOSS_STATE 解包同步）。 */
+    public BossBrain.Phase bossPhase = BossBrain.Phase.PHASE_1;
+    public BossBrain.Arbiter.Module arbiterModule = BossBrain.Arbiter.Module.HEAVY;
+    public boolean prayerMutated;
+    public boolean prayerOverdrafting;
 
     public boolean isCasting() {
         return this.casting || this.pose.isCast();

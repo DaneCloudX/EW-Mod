@@ -4,6 +4,7 @@ import com.ew.ew.EWMod;
 import com.ew.ew.client.ClientStats;
 import com.ew.ew.client.RuneGeometry;
 import com.ew.ew.enemy.AdaptiveArmor;
+import com.ew.ew.enemy.BossBrain;
 import com.ew.ew.enemy.EnemyLinks;
 import com.ew.ew.enemy.EnemyLock;
 import com.ew.ew.enemy.EnemyProfile;
@@ -105,11 +106,18 @@ public final class EnemyEffects {
         java.util.List<TrialHumanoid> archers = null;
         java.util.List<TrialHumanoid> buffedScavengers = null;
         java.util.List<TrialHumanoid> analyzers = null;
+        java.util.List<TrialHumanoid> bosses = null;
         for (Entity entity : level.entitiesForRendering()) {
             if (!(entity instanceof TrialHumanoid humanoid) || !humanoid.isAlive()) {
                 continue;
             }
             CombatPose poseNow = humanoid.getCombatPose();
+            if (humanoid.isBoss()) {
+                if (bosses == null) {
+                    bosses = new ArrayList<>();
+                }
+                bosses.add(humanoid);
+            }
             if (humanoid.getKind() == EnemyKind.M8_ANALYZER) {
                 if (analyzers == null) {
                     analyzers = new ArrayList<>();
@@ -123,7 +131,10 @@ public final class EnemyEffects {
                 buffedScavengers.add(humanoid);
             }
             if (poseNow == CombatPose.CAST_NORMAL || poseNow == CombatPose.CAST_OVERDRAFT
-                    || poseNow == CombatPose.ANALYZER_CAST) {
+                    || poseNow == CombatPose.ANALYZER_CAST
+                    || poseNow == CombatPose.PRAYER_CHANT
+                    || poseNow == CombatPose.PRAYER_RING
+                    || poseNow == CombatPose.PRAYER_SACRIFICE) {
                 if (casters == null) {
                     casters = new java.util.ArrayList<>();
                 }
@@ -142,7 +153,9 @@ public final class EnemyEffects {
                 }
                 supports.add(humanoid);
             }
-            if ((humanoid.getKind() == EnemyKind.M7_ARCHER || humanoid.getKind() == EnemyKind.M7_EMPTY_STRING)
+            if ((humanoid.getKind() == EnemyKind.M7_ARCHER
+                    || humanoid.getKind() == EnemyKind.M7_EMPTY_STRING
+                    || humanoid.getKind() == EnemyKind.B1_ARBITER)
                     && (feintAge(humanoid, partialTick) < 8F
                     || (humanoid.getLockStage() != EnemyLock.Stage.IDLE
                     && humanoid.getLockStage() != EnemyLock.Stage.RECOVER
@@ -201,7 +214,8 @@ public final class EnemyEffects {
 
         boolean drawWave = perceptionOn && wave > 0.0F && wave < 1.0F;
         if (telegraphs == null && casters == null && supports == null && archers == null
-                && buffedScavengers == null && analyzers == null && residuals == null && !drawWave) {
+                && buffedScavengers == null && analyzers == null && bosses == null
+                && residuals == null && !drawWave) {
             return;
         }
 
@@ -225,8 +239,9 @@ public final class EnemyEffects {
         }
         if (casters != null) {
             for (TrialHumanoid humanoid : casters) {
+                CombatPose cPose = humanoid.getCombatPose();
                 drawSeal(lineVc, pose, camera.pos, humanoid,
-                        humanoid.getCombatPose() == CombatPose.CAST_OVERDRAFT, seconds);
+                        cPose == CombatPose.CAST_OVERDRAFT || cPose == CombatPose.PRAYER_SACRIFICE, seconds);
             }
         }
         // S26.2 M5 双光丝（金白 #FFE699 / 青蓝 #50EBF2）：全程 partialTick 插值。
@@ -266,7 +281,17 @@ public final class EnemyEffects {
         // S30 M8 解析者背后 3 枚悬浮自适应几何棱晶（按解析类别与层数 0..3 点亮对应枚数）。
         if (analyzers != null) {
             for (TrialHumanoid analyzer : analyzers) {
-                drawAnalyzerShards(lineVc, pose, camera.pos, analyzer, seconds, partialTick);
+                drawAnalyzerShards(lineVc, pose, camera.pos, analyzer, seconds, partialTick, 1.0D);
+            }
+        }
+        // S31 双多阶段 Boss 专属世界空间光效（B1 模块光环/3D光弓/P2解析棱晶/P3破损火花；B2 圣瓷断环/异化暗紫狂气）。
+        if (bosses != null) {
+            for (TrialHumanoid boss : bosses) {
+                if (boss.getKind() == EnemyKind.B1_ARBITER) {
+                    drawArbiterVisuals(lineVc, pose, camera.pos, boss, seconds, partialTick);
+                } else if (boss.getKind() == EnemyKind.B2_PRAYER) {
+                    drawPrayerVisuals(lineVc, pose, camera.pos, boss, seconds, partialTick);
+                }
             }
         }
         // S26.2 低理智异常感知：玩家脚下扩散的淡紫扫描波 + 差异化异常真身残影（保留深度测试，不穿墙）。
@@ -334,8 +359,14 @@ public final class EnemyEffects {
         if (humanoid.isGuarding() || poseNow == CombatPose.WARDEN_SLASH
                 || poseNow == CombatPose.STRIKER_SIDESTEP || poseNow == CombatPose.STRIKER_FLURRY
                 || poseNow == CombatPose.ERODER_SLASH || poseNow == CombatPose.HOLLOW_CLEAVE
-                || poseNow == CombatPose.BREAKER_SLAM || poseNow == CombatPose.SCAVENGER_STRIKE) {
+                || poseNow == CombatPose.BREAKER_SLAM || poseNow == CombatPose.SCAVENGER_STRIKE
+                || poseNow == CombatPose.ARBITER_HEAVY_SWEEP || poseNow == CombatPose.ARBITER_STRIKER_DASH
+                || poseNow == CombatPose.ARBITER_FEINT_SHIFT
+                || poseNow == CombatPose.PRAYER_RING || poseNow == CombatPose.PRAYER_SACRIFICE) {
             return true;
+        }
+        if (poseNow == CombatPose.PRAYER_FERAL_RAMPAGE) {
+            return humanoid.isTelegraphing();
         }
         if (poseNow == CombatPose.HEAVY_WINDUP) {
             return true;
@@ -453,6 +484,18 @@ public final class EnemyEffects {
         } else if (poseNow == CombatPose.SCAVENGER_STRIKE) {
             float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFFCA3A, 0.20F, 0.42F);
+        } else if (poseNow == CombatPose.ARBITER_HEAVY_SWEEP) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(75.0D), p, 0xFF8C1A, 0.22F, 0.48F);
+        } else if (poseNow == CombatPose.ARBITER_STRIKER_DASH) {
+            float p = Mth.clamp((ageF % 8.0F) / 8.0F, 0.0F, 1.0F);
+            fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(55.0D), p, 0xFF6B3D, 0.16F, 0.36F);
+        } else if (poseNow == CombatPose.PRAYER_RING) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            fillDisc(vc, mat, 4.8D, p, 0x9B6BFF, 0.14F, 0.34F);
+        } else if (poseNow == CombatPose.PRAYER_FERAL_RAMPAGE && humanoid.isTelegraphing()) {
+            float p = Mth.clamp((ageF % 12.0F) / 12.0F, 0.0F, 1.0F);
+            fillSector(vc, mat, yawRad, 3.2D, Math.toRadians(60.0D), p, 0xD9265A, 0.20F, 0.45F);
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_DISGUISED && humanoid.isSlashWindup()) {
             float p = Mth.clamp(age / 7.0F, 0.0F, 1.0F);
             fillSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFF3E4D, 0.20F, 0.42F);
@@ -497,6 +540,38 @@ public final class EnemyEffects {
         } else if (poseNow == CombatPose.SCAVENGER_STRIKE) {
             float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
             borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFFF2A6, 0.90F);
+        } else if (poseNow == CombatPose.ARBITER_HEAVY_SWEEP) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(75.0D), p, 0xFFE49E, 0.96F);
+            if (humanoid.getBossPhase() == BossBrain.Phase.PHASE_3) {
+                // P3 破柱重劈：外沿额外一圈破拆警戒弧
+                drawTriArc(vc, mat, yawRad - Math.toRadians(75.0D), yawRad + Math.toRadians(75.0D),
+                        profile.reach() + 0.14D, profile.reach() + 0.24D, 28, 0xFF7B32, 0.85F);
+            }
+        } else if (poseNow == CombatPose.ARBITER_STRIKER_DASH) {
+            float p = Mth.clamp((ageF % 8.0F) / 8.0F, 0.0F, 1.0F);
+            borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(55.0D), p, 0x73ECF3, 0.92F);
+        } else if (poseNow == CombatPose.ARBITER_FEINT_SHIFT) {
+            // P3 假前摇切招闪烁虚环（与真实实心扇面明确区分）
+            float p = Mth.clamp(ageF / 8.0F, 0.0F, 1.0F);
+            double r = Mth.lerp(p, 2.8D, 1.4D);
+            for (int i = 0; i < 6; i++) {
+                double a0 = i * (Math.PI / 3.0D) + ageF * 0.25D;
+                drawTriArc(vc, mat, a0, a0 + 0.62D, r - 0.04D, r + 0.04D, 6, 0xB8E6FF, 0.88F);
+            }
+        } else if (poseNow == CombatPose.PRAYER_RING) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            drawTriRing(vc, mat, 4.8D, 0.065D, 0xD8B4FE, 0.92F, 48);
+            double waveR = Math.max(0.4D, 4.8D * smooth(p));
+            drawTriRing(vc, mat, waveR, 0.085D, 0x73ECF3, 0.96F, 48);
+        } else if (poseNow == CombatPose.PRAYER_SACRIFICE) {
+            float p = Mth.clamp(ageF / (float) Math.max(1, profile.windupTicks()), 0.0F, 1.0F);
+            double shrinkR = Mth.lerp(p, 2.6D, 0.75D);
+            drawTriRing(vc, mat, 2.6D, 0.045D, 0x9B6BFF, 0.62F, 36);
+            drawTriRing(vc, mat, shrinkR, 0.075D, 0xF3DEFF, 0.95F, 36);
+        } else if (poseNow == CombatPose.PRAYER_FERAL_RAMPAGE && humanoid.isTelegraphing()) {
+            float p = Mth.clamp((ageF % 12.0F) / 12.0F, 0.0F, 1.0F);
+            borderSector(vc, mat, yawRad, 3.2D, Math.toRadians(60.0D), p, 0xFF7AA2, 0.94F);
         } else if (humanoid.getKind() == EnemyProfile.EnemyKind.M1_DISGUISED && humanoid.isSlashWindup()) {
             float p = Mth.clamp(age / 7.0F, 0.0F, 1.0F);
             borderSector(vc, mat, yawRad, profile.reach(), Math.toRadians(60.0D), p, 0xFF8A93, 0.90F);
@@ -537,6 +612,36 @@ public final class EnemyEffects {
                         fx0 * radius, fz0 * radius,
                         fx1 * radius, fz1 * radius,
                         fx1 * rFill, fz1 * rFill,
+                        rgb, baseAlpha);
+            }
+        }
+    }
+
+    /** 360° 全向圆形地面危险底面（供 B2 PRAYER_RING 使用，严格内外分层零重叠）。 */
+    private static void fillDisc(VertexConsumer vc, PoseStack.Pose mat,
+                                 double radius, float progress,
+                                 int rgb, float baseAlpha, float fillAlpha) {
+        int segs = 40;
+        double step = (Math.PI * 2.0D) / segs;
+        double rInner = 0.35D;
+        double rFill = Math.max(rInner + 0.06D, radius * smooth(progress));
+        for (int i = 0; i < segs; i++) {
+            double a0 = i * step;
+            double a1 = a0 + step;
+            double c0 = Math.cos(a0), s0 = Math.sin(a0);
+            double c1 = Math.cos(a1), s1 = Math.sin(a1);
+            debugQuad(vc, mat,
+                    c0 * rInner, s0 * rInner,
+                    c0 * rFill, s0 * rFill,
+                    c1 * rFill, s1 * rFill,
+                    c1 * rInner, s1 * rInner,
+                    rgb, fillAlpha);
+            if (rFill < radius - 0.02D) {
+                debugQuad(vc, mat,
+                        c0 * rFill, s0 * rFill,
+                        c0 * radius, s0 * radius,
+                        c1 * radius, s1 * radius,
+                        c1 * rFill, s1 * rFill,
                         rgb, baseAlpha);
             }
         }
@@ -1332,7 +1437,8 @@ public final class EnemyEffects {
      * 远距一眼即可判断该切哪种伤害输出！
      */
     private static void drawAnalyzerShards(VertexConsumer vc, PoseStack pose, Vec3 cam,
-                                           TrialHumanoid mob, double seconds, float partialTick) {
+                                           TrialHumanoid mob, double seconds, float partialTick,
+                                           double scale) {
         Vec3 pos = mob.getPosition(partialTick);
         double yaw = Math.toRadians(Mth.rotLerp(partialTick, mob.yBodyRotO, mob.yBodyRot));
         double fx = -Math.sin(yaw);
@@ -1351,21 +1457,21 @@ public final class EnemyEffects {
         pose.pushPose();
         pose.translate(-cam.x, -cam.y, -cam.z);
         PoseStack.Pose mat = pose.last();
-        double[] sideOffsets = {-0.58D, 0.0D, 0.58D};
-        double[] yOffsets = {1.58D, 1.94D, 1.58D};
-        double[] backOffsets = {0.42D, 0.54D, 0.42D};
+        double[] sideOffsets = {-0.58D * scale, 0.0D, 0.58D * scale};
+        double[] yOffsets = {1.58D * scale, 1.94D * scale, 1.58D * scale};
+        double[] backOffsets = {0.42D * scale, 0.54D * scale, 0.42D * scale};
 
         for (int i = 0; i < 3; i++) {
             boolean lit = i < stacks;
             int rgb = lit ? litRgb : 0x7A8BA3;
             double alpha = lit ? 0.94D : 0.46D;
-            double bob = Math.sin(seconds * (lit ? 3.8D : 1.6D) + i * 2.1D) * 0.06D;
+            double bob = Math.sin(seconds * (lit ? 3.8D : 1.6D) + i * 2.1D) * 0.06D * scale;
             double cx = pos.x - fx * backOffsets[i] + rx * sideOffsets[i];
             double cy = pos.y + yOffsets[i] + bob;
             double cz = pos.z - fz * backOffsets[i] + rz * sideOffsets[i];
-            double h = lit ? 0.25D : 0.19D;
-            double w = lit ? 0.15D : 0.11D;
-            double hw = lit ? 0.022D : 0.015D;
+            double h = (lit ? 0.25D : 0.19D) * scale;
+            double w = (lit ? 0.15D : 0.11D) * scale;
+            double hw = (lit ? 0.022D : 0.015D) * Math.max(1.0D, scale * 0.85D);
             // 菱形几何棱晶 4 条主边 + 中心亮点竖脊
             double lx = cx - rx * w, lz = cz - rz * w;
             double rrx = cx + rx * w, rrz = cz + rz * w;
@@ -1374,10 +1480,145 @@ public final class EnemyEffects {
             drawRibbon(vc, mat, cam, cx, cy - h, cz, lx, cy, lz, hw, rgb, alpha);
             drawRibbon(vc, mat, cam, cx, cy - h, cz, rrx, cy, rrz, hw, rgb, alpha);
             if (lit) {
-                drawRibbon(vc, mat, cam, cx, cy - h * 0.55D, cz, cx, cy + h * 0.55D, cz, 0.024D, 0xFFFFFF, 0.85D);
+                drawRibbon(vc, mat, cam, cx, cy - h * 0.55D, cz, cx, cy + h * 0.55D, cz, 0.024D * scale, 0xFFFFFF, 0.85D);
             }
         }
         pose.popPose();
+    }
+
+    /**
+     * S31 B1 Relc 终端仲裁机专属 3D 视觉：
+     * <ul>
+     *   <li>肩后三段机械模块指示环（随当前激活模块切换重刃琥珀/速袭青蓝/长弓银白）；</li>
+     *   <li>BOW 模块或瞄准姿态：右手前方展开 3D 全息机械能量长弓与蓄能光弦；</li>
+     *   <li>P2/P3：按 1.95x 巨型比例浮现 3 枚解析护甲棱晶；</li>
+     *   <li>P3 装甲破损态：胸腹周围脉冲银琥珀高压放电弧。</li>
+     * </ul>
+     */
+    private static void drawArbiterVisuals(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                           TrialHumanoid boss, double seconds, float partialTick) {
+        Vec3 pos = boss.getPosition(partialTick);
+        double yaw = Math.toRadians(Mth.rotLerp(partialTick, boss.yBodyRotO, boss.yBodyRot));
+        double fx = -Math.sin(yaw);
+        double fz = Math.cos(yaw);
+        double rx = Math.cos(yaw);
+        double rz = Math.sin(yaw);
+        BossBrain.Phase phase = boss.getBossPhase();
+        BossBrain.Arbiter.Module mod = boss.getArbiterModule();
+
+        int modRgb = switch (mod) {
+            case HEAVY -> 0xFFB84D;
+            case STRIKER -> 0x5CEBF5;
+            case BOW -> 0xB8E6FF;
+        };
+
+        // 1. 巨型脚下战术定标环（半径 1.45，清晰界定 2.05x 体型锚点与当前模块色）
+        pose.pushPose();
+        pose.translate(pos.x - cam.x, pos.y + 0.08D - cam.y, pos.z - cam.z);
+        double spin = seconds * (phase == BossBrain.Phase.PHASE_3 ? 2.2D : 1.1D);
+        for (int i = 0; i < 3; i++) {
+            double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+            drawTriArc(vc, pose.last(), a0, a0 + 1.35D, 1.38D, 1.48D, 12, modRgb, 0.72F);
+        }
+        pose.popPose();
+
+        // 2. P2/P3 背后 3 枚巨型自适应解析棱晶（与 M8 同一视觉语言，按体型放大至 1.85x）
+        if (phase != BossBrain.Phase.PHASE_1) {
+            drawAnalyzerShards(vc, pose, cam, boss, seconds, partialTick, 1.85D);
+        }
+
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose mat = pose.last();
+
+        // 3. 长弓模块：右手前方展开 3D 机械全息长弓与蓄能光弦
+        if (mod == BossBrain.Arbiter.Module.BOW || boss.getCombatPose() == CombatPose.ARBITER_BOW_LOCK) {
+            double bx = pos.x + fx * 1.15D - rx * 0.45D;
+            double by = pos.y + 2.65D;
+            double bz = pos.z + fz * 1.15D - rz * 0.45D;
+            double topX = bx - fx * 0.28D, topY = by + 1.05D, topZ = bz - fz * 0.28D;
+            double botX = bx - fx * 0.28D, botY = by - 1.05D, botZ = bz - fz * 0.28D;
+            double midX = bx + fx * 0.24D, midZ = bz + fz * 0.24D;
+            double pull = 0.22D + 0.55D * boss.getLockProgress();
+            double strX = topX - fx * pull, strZ = topZ - fz * pull;
+            drawRibbon(vc, mat, cam, midX, by + 0.25D, midZ, topX, topY, topZ, 0.048D, 0x73ECF3, 0.92D);
+            drawRibbon(vc, mat, cam, midX, by - 0.25D, midZ, botX, botY, botZ, 0.048D, 0x73ECF3, 0.92D);
+            drawRibbon(vc, mat, cam, midX, by - 0.25D, midZ, midX, by + 0.25D, midZ, 0.056D, 0xFFFFFF, 0.95D);
+            drawRibbon(vc, mat, cam, topX, topY, topZ, strX, by, strZ, 0.018D, 0xFFFFFF, 0.90D);
+            drawRibbon(vc, mat, cam, botX, botY, botZ, strX, by, strZ, 0.018D, 0xFFFFFF, 0.90D);
+        }
+
+        // 4. P3 装甲破损态：胸腹高压银琥珀放电火花弧
+        if (phase == BossBrain.Phase.PHASE_3) {
+            for (int i = 0; i < 4; i++) {
+                double t = (seconds * 3.4D + i * 0.77D) % 1.0D;
+                if (t > 0.45D) {
+                    continue;
+                }
+                double a = i * 1.57D + Math.floor(seconds * 5.0D) * 0.9D;
+                double y0 = pos.y + 1.5D + (i % 2) * 1.1D;
+                double r0 = 0.78D;
+                double x0 = pos.x + Math.cos(a) * r0, z0 = pos.z + Math.sin(a) * r0;
+                double x1 = pos.x + Math.cos(a + 0.45D) * (r0 + 0.36D);
+                double z1 = pos.z + Math.sin(a + 0.45D) * (r0 + 0.36D);
+                drawRibbon(vc, mat, cam, x0, y0, z0, x1, y0 + 0.32D, z1, 0.028D, 0xFFD97D, 0.88D);
+            }
+        }
+        pose.popPose();
+    }
+
+    /**
+     * S31 B2 幻信仰·无声祷告者专属 3D 视觉：
+     * <ul>
+     *   <li>未异化：脑后悬浮三段圣瓷冷青断环（清醒时清澈柔和；断供透支/理智跌落时转为紫白颤动裂环）；</li>
+     *   <li>已异化（弑信者路线）：圣环碎灭，周身涌起猩红暗紫撕裂狂气双环与爪风弧！</li>
+     * </ul>
+     */
+    private static void drawPrayerVisuals(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                          TrialHumanoid boss, double seconds, float partialTick) {
+        Vec3 pos = boss.getPosition(partialTick);
+        double yaw = Math.toRadians(Mth.rotLerp(partialTick, boss.yBodyRotO, boss.yBodyRot));
+        boolean mutated = boss.isPrayerMutated();
+        boolean strained = boss.isPrayerOverdrafting() || boss.getSanityRatio() < 0.70F;
+
+        if (!mutated) {
+            // 脑后竖立圣瓷悬浮断环（与头部轻微错位在后方 0.25 格，庄严神圣感拉满）
+            double fx = -Math.sin(yaw);
+            double fz = Math.cos(yaw);
+            double hover = 0.18D + 0.05D * Math.sin((boss.tickCount + partialTick) * 0.10D);
+            double jitter = strained ? Math.sin(seconds * 28.0D) * 0.035D : 0.0D;
+            pose.pushPose();
+            pose.translate(pos.x - fx * 0.28D - cam.x,
+                    pos.y + 2.38D + hover + jitter - cam.y,
+                    pos.z - fz * 0.28D - cam.z);
+            pose.mulPose(Axis.YP.rotation((float) -yaw));
+            pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            PoseStack.Pose haloMat = pose.last();
+            int haloRgb = strained ? 0xC696FF : 0xD8F4FF;
+            int accentRgb = strained ? 0xFF8CC6 : 0x73ECF3;
+            double spin = seconds * (strained ? -1.8D : 0.65D);
+            double span = strained ? 1.05D : 1.52D;
+            for (int i = 0; i < 3; i++) {
+                double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+                drawTriArc(vc, haloMat, a0, a0 + span, 0.56D, 0.64D, 12, haloRgb, 0.88F);
+                drawTriArc(vc, haloMat, a0 + 0.15D, a0 + span - 0.15D, 0.42D, 0.46D, 10, accentRgb, 0.65F);
+            }
+            pose.popPose();
+        } else {
+            // 异化后：脚下与胸口涌动暗红紫狂暴碎环（直观宣告进入敌我不分弑信者形态）
+            for (int ring = 0; ring < 2; ring++) {
+                pose.pushPose();
+                pose.translate(pos.x - cam.x, pos.y + (ring == 0 ? 0.12D : 1.32D) - cam.y, pos.z - cam.z);
+                double spin = seconds * (ring == 0 ? 3.2D : -4.0D);
+                double rad = ring == 0 ? 1.05D : 0.82D;
+                for (int i = 0; i < 4; i++) {
+                    double a0 = spin + i * (Math.PI * 0.5D);
+                    drawTriArc(vc, pose.last(), a0, a0 + 0.85D, rad - 0.045D, rad + 0.045D, 8,
+                            (i & 1) == 0 ? 0xE03A68 : 0xB86BFF, 0.90F);
+                }
+                pose.popPose();
+            }
+        }
     }
 
     private static double smooth(float t) {

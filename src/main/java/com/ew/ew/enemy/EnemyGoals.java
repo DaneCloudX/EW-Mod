@@ -87,6 +87,13 @@ public final class EnemyGoals {
         private double patientHomeZ;
         private int patientWanderCooldown;
         private int patientWanderTicks;
+        /** S31 B1：当前模块已持续 tick、是否在下一次起手前轮换、已完成的模块动作数。 */
+        private int arbiterModuleTicks;
+        private boolean arbiterNeedRotate;
+        private int arbiterActionsDone;
+        /** S31 B2：狂暴连斩前摇 / 颂唱与环形预警轮换。 */
+        private int prayerWindup;
+        private boolean prayerRingNext;
 
         CombatGoal(TrialHumanoid mob) {
             this.mob = mob;
@@ -121,6 +128,11 @@ public final class EnemyGoals {
             this.kiteTicks = 0;
             this.wardenRecover = 0;
             this.breakerRecover = 0;
+            this.arbiterModuleTicks = 0;
+            this.arbiterNeedRotate = false;
+            this.arbiterActionsDone = 0;
+            this.prayerWindup = 0;
+            this.prayerRingNext = false;
             this.wardenGuardNext = false;
             this.strikerSideSign = 1;
             this.patientHomeX = this.mob.getX();
@@ -142,6 +154,11 @@ public final class EnemyGoals {
             this.kiteTicks = 0;
             this.wardenRecover = 0;
             this.breakerRecover = 0;
+            this.arbiterModuleTicks = 0;
+            this.arbiterNeedRotate = false;
+            this.arbiterActionsDone = 0;
+            this.prayerWindup = 0;
+            this.prayerRingNext = false;
             this.patientWanderTicks = 0;
             this.mob.setTelegraphing(false);
             this.mob.setSlashWindup(false);
@@ -183,6 +200,8 @@ public final class EnemyGoals {
                 case M10_BREAKER -> tickBreaker(target);
                 case M11_SCAVENGER -> tickScavenger(target);
                 case M8_ANALYZER -> tickAnalyzer(target);
+                case B1_ARBITER -> tickArbiter(target);
+                case B2_PRAYER -> tickPrayer(target);
                 default -> {
                     // 无动作的种类会落到这里（目前十七种都已覆盖）。
                 }
@@ -1436,6 +1455,361 @@ public final class EnemyGoals {
                     this.mob.getNavigation().moveTo(this.mob.getX() + sx, this.mob.getY(),
                             this.mob.getZ() + sz, 0.90D);
                 }
+            } else {
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        // -------------------------------------------------------- 8. S31 B1 终端仲裁机
+
+        private void tickArbiter(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            BossBrain.Arbiter arb = this.mob.arbiterBrain();
+            EnemyProfile.Entry p = profile();
+            double d = dist(target);
+            this.mob.getLookControl().setLookAt(target, 25.0F, 20.0F);
+            if ((brain.pose() == CombatPose.ARBITER_HEAVY_SWEEP
+                    && arb.activeModule() != BossBrain.Arbiter.Module.HEAVY)
+                    || (brain.pose() == CombatPose.ARBITER_STRIKER_DASH
+                    && arb.activeModule() != BossBrain.Arbiter.Module.STRIKER)
+                    || (brain.pose() == CombatPose.ARBITER_BOW_LOCK
+                    && arb.activeModule() != BossBrain.Arbiter.Module.BOW)) {
+                // 终端封锁当前模块后立刻中止被封锁的旧动作，进入下一次未封锁模块起手。
+                this.mob.setHyperArmor(false);
+                this.mob.setTelegraphing(false);
+                brain.setPose(CombatPose.IDLE);
+                this.arbiterModuleTicks = 0;
+            }
+
+            if (brain.pose() == CombatPose.ARBITER_FEINT_SHIFT) {
+                this.mob.getNavigation().stop();
+                if (!brain.windupFinished(8)) {
+                    return;
+                }
+                BossBrain.Arbiter.Module targetTrue = arb.activeModule();
+                BossBrain.Arbiter.Module begun = arb.beginP3FeintSwitch(targetTrue);
+                if (begun == null) {
+                    brain.setPose(CombatPose.IDLE);
+                    return;
+                }
+                this.mob.enemySound(SoundEvents.BEACON_ACTIVATE, 1.0F, 1.12F);
+                beginArbiterModule(begun);
+                return;
+            }
+
+            if (brain.pose() == CombatPose.ARBITER_HEAVY_SWEEP) {
+                this.mob.getNavigation().stop();
+                this.mob.setHyperArmor(true);
+                this.mob.setTelegraphing(true);
+                if (!brain.windupFinished(p.windupTicks())) {
+                    return;
+                }
+                this.mob.setHyperArmor(false);
+                this.mob.setTelegraphing(false);
+                double yaw = Math.toRadians(this.mob.yBodyRot);
+                double dx = target.getX() - this.mob.getX();
+                double dz = target.getZ() - this.mob.getZ();
+                if (EnemyBrain.inSector(dx, dz, yaw, p.reach(), Math.toRadians(75.0D))) {
+                    hit(target, p.attackDamage(), 0.65D);
+                }
+                this.mob.swing(InteractionHand.MAIN_HAND);
+                this.mob.enemySound(SoundEvents.ANVIL_LAND, 1.0F, 0.68F);
+                this.mob.enemySound(SoundEvents.STONE_BREAK, 0.95F, 0.80F);
+                if (arb.phase() == BossBrain.Phase.PHASE_3) {
+                    double fx = -Math.sin(yaw);
+                    double fz = Math.cos(yaw);
+                    // 只通知落点；RoomRuntime -> RoomDevices.onBreakerSlam 按 B1_COVER_PILLAR 白名单切换，无爆炸。
+                    this.mob.notifyBreakerSlam(new Vec3(this.mob.getX() + fx * 2.2D,
+                            this.mob.getY(), this.mob.getZ() + fz * 2.2D));
+                }
+                finishArbiterAction(p);
+                return;
+            }
+
+            if (brain.pose() == CombatPose.ARBITER_STRIKER_DASH) {
+                this.arbiterModuleTicks++;
+                this.mob.setHyperArmor(false);
+                this.mob.setTelegraphing(true);
+                if (this.arbiterModuleTicks == 8 || this.arbiterModuleTicks == 16
+                        || this.arbiterModuleTicks == 24) {
+                    double yaw = Math.toRadians(this.mob.yBodyRot);
+                    double dx = target.getX() - this.mob.getX();
+                    double dz = target.getZ() - this.mob.getZ();
+                    if (EnemyBrain.inSector(dx, dz, yaw, p.reach(), Math.toRadians(55.0D))) {
+                        hit(target, p.attackDamage() * 0.52D, 0.22D);
+                    }
+                    this.mob.swing(InteractionHand.MAIN_HAND);
+                    this.mob.enemySound(SoundEvents.PLAYER_ATTACK_SWEEP, 0.72F, 1.28F);
+                }
+                if (this.arbiterModuleTicks >= 24) {
+                    finishArbiterAction(p);
+                } else if (d > 2.6D) {
+                    this.mob.getNavigation().moveTo(target, 1.35D);
+                }
+                return;
+            }
+
+            if (brain.pose() == CombatPose.ARBITER_BOW_LOCK) {
+                this.arbiterModuleTicks++;
+                this.mob.setHyperArmor(false);
+                this.mob.setTelegraphing(false);
+                maintainBossRange(target, 8.0D, 17.0D);
+                if (this.arbiterModuleTicks >= 90) {
+                    // 长弓模块结束时立即轮换，使 TrialHumanoid 的 EnemyLock 在下一 tick 被复位。
+                    arb.rotateNextModule();
+                    this.arbiterNeedRotate = false;
+                    brain.setAttackCooldown(p.cooldownTicks());
+                    brain.setPose(CombatPose.IDLE);
+                    this.arbiterActionsDone++;
+                    this.arbiterModuleTicks = 0;
+                }
+                return;
+            }
+
+            // 中立：等当前动作冷却完毕，再按 P3 假前摇节奏或正常轮换起手。
+            this.mob.setHyperArmor(false);
+            this.mob.setTelegraphing(false);
+            if (brain.pose() != CombatPose.IDLE) {
+                brain.setPose(CombatPose.IDLE);
+            }
+            if (brain.attackCooldown() > 0
+                    || this.mob.archerLock().stage() != EnemyLock.Stage.IDLE) {
+                maintainBossRange(target, 5.5D, 10.0D);
+                return;
+            }
+            if (arb.phase() == BossBrain.Phase.PHASE_3 && (this.arbiterActionsDone % 2 == 0)) {
+                arb.rotateNextModule();
+                this.arbiterNeedRotate = false;
+                brain.forcePose(CombatPose.ARBITER_FEINT_SHIFT);
+                this.mob.setTelegraphing(true);
+                this.mob.getNavigation().stop();
+                this.mob.enemySound(SoundEvents.BEACON_POWER_SELECT, 0.55F, 0.65F);
+                return;
+            }
+            if (this.arbiterNeedRotate) {
+                arb.rotateNextModule();
+                this.arbiterNeedRotate = false;
+            }
+            if (d <= p.castRange()) {
+                beginArbiterModule(arb.activeModule());
+            } else {
+                maintainBossRange(target, 5.5D, 10.0D);
+            }
+        }
+
+        private void beginArbiterModule(BossBrain.Arbiter.Module module) {
+            EnemyBrain brain = this.mob.brain();
+            this.arbiterModuleTicks = 0;
+            this.mob.getNavigation().stop();
+            this.mob.setHyperArmor(false);
+            this.mob.setTelegraphing(false);
+            switch (module) {
+                case HEAVY -> {
+                    brain.forcePose(CombatPose.ARBITER_HEAVY_SWEEP);
+                    this.mob.setTelegraphing(true);
+                    this.mob.setHyperArmor(true);
+                    this.mob.enemySound(SoundEvents.RAVAGER_ATTACK, 0.85F, 0.62F);
+                }
+                case STRIKER -> {
+                    brain.forcePose(CombatPose.ARBITER_STRIKER_DASH);
+                    this.mob.setTelegraphing(true);
+                    this.mob.enemySound(SoundEvents.NOTE_BLOCK_BIT.value(), 0.65F, 0.58F);
+                    this.mob.enemySound(SoundEvents.NOTE_BLOCK_BIT.value(), 0.65F, 0.76F);
+                }
+                case BOW -> {
+                    brain.forcePose(CombatPose.ARBITER_BOW_LOCK);
+                    this.mob.enemySound(SoundEvents.CROSSBOW_LOADING_START.value(), 0.65F, 0.75F);
+                }
+            }
+        }
+
+        private void finishArbiterAction(EnemyProfile.Entry p) {
+            EnemyBrain brain = this.mob.brain();
+            this.mob.setTelegraphing(false);
+            this.mob.setHyperArmor(false);
+            brain.setAttackCooldown(p.cooldownTicks());
+            brain.setPose(CombatPose.IDLE);
+            this.arbiterNeedRotate = true;
+            this.arbiterActionsDone++;
+            this.arbiterModuleTicks = 0;
+        }
+
+        private void maintainBossRange(LivingEntity target, double min, double max) {
+            if (this.repathIn > 0) {
+                this.repathIn--;
+                return;
+            }
+            this.repathIn = 5;
+            double d = dist(target);
+            if (d > max) {
+                this.mob.getNavigation().moveTo(target, 1.05D);
+            } else if (d < min) {
+                Vec3 away = this.mob.position().subtract(target.position());
+                if (away.lengthSqr() < 1.0E-4D) {
+                    away = new Vec3(1.0D, 0.0D, 0.0D);
+                }
+                away = away.normalize().scale(6.0D);
+                this.mob.getNavigation().moveTo(this.mob.getX() + away.x, this.mob.getY(),
+                        this.mob.getZ() + away.z, 1.15D);
+            } else {
+                this.mob.getNavigation().stop();
+            }
+        }
+
+        // -------------------------------------------------------- 9. S31 B2 无声祷告者
+
+        private void tickPrayer(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            BossBrain.Prayer prayer = this.mob.prayerBrain();
+            EnemyProfile.Entry p = profile();
+            if (prayer.isMutated() || this.mob.isMutated()) {
+                if (!this.mob.isMutated()) {
+                    this.mob.mutatePrayerInPlace();
+                    LivingEntity retargeted = this.mob.getTarget();
+                    if (retargeted != null && retargeted.isAlive()) {
+                        target = retargeted;
+                    }
+                }
+                tickPrayerRampage(target);
+                return;
+            }
+            this.mob.setHyperArmor(false);
+            this.mob.getLookControl().setLookAt(target, 25.0F, 20.0F);
+            if (brain.pose() == CombatPose.PRAYER_SACRIFICE) {
+                this.mob.getNavigation().stop();
+                this.mob.setTelegraphing(true);
+                if (!brain.windupFinished(p.windupTicks())) {
+                    return;
+                }
+                this.mob.setTelegraphing(false);
+                double cost = this.mob.vitals().collapseManaCost(p.manaMax());
+                EnemyVitals.CastQuote quote = this.mob.vitals().cast(cost, p.tierCap(), true);
+                if (quote.allowed()) {
+                    this.mob.enemySound(SoundEvents.BEACON_DEACTIVATE, 1.0F, 0.55F);
+                    if (quote.mutationDue() || this.mob.vitals().sanity() <= 0.0D) {
+                        this.mob.mutatePrayerInPlace();
+                        return;
+                    }
+                }
+                brain.setAttackCooldown(p.cooldownTicks());
+                brain.setPose(CombatPose.IDLE);
+                return;
+            }
+            if (brain.pose() == CombatPose.PRAYER_CHANT) {
+                this.mob.getNavigation().stop();
+                if (!brain.windupFinished(p.windupTicks())) {
+                    return;
+                }
+                EnemyVitals.CastQuote quote = this.mob.vitals().cast(
+                        p.castManaCost(), p.tierCap(), false);
+                if (quote.allowed()) {
+                    this.mob.castBoltAt(target);
+                    this.mob.castBoltAt(target);
+                }
+                brain.setAttackCooldown(p.cooldownTicks());
+                brain.setPose(CombatPose.IDLE);
+                return;
+            }
+            if (brain.pose() == CombatPose.PRAYER_RING) {
+                this.mob.getNavigation().stop();
+                if (!brain.windupFinished(p.windupTicks())) {
+                    return;
+                }
+                resolvePrayerRingDamage();
+                brain.setAttackCooldown(p.cooldownTicks());
+                brain.setPose(CombatPose.IDLE);
+                return;
+            }
+            if (brain.pose() != CombatPose.IDLE) {
+                brain.setPose(CombatPose.IDLE);
+            }
+            if (prayer.shouldCastSacrifice(this.mob.vitals().mana())) {
+                brain.forcePose(CombatPose.PRAYER_SACRIFICE);
+                this.mob.setTelegraphing(true);
+                this.mob.getNavigation().stop();
+                this.mob.enemySound(SoundEvents.BELL_RESONATE, 0.6F, 0.55F);
+                return;
+            }
+            // 全节点断供后残留 1 MP 以上时缓慢漏蓝，直至满足统一献祭门槛（<=1 MP）。
+            if (prayer.activeNodes() == 0 && this.mob.vitals().mana() > 1.0D) {
+                this.mob.vitals().drainMana(Math.min(8.0D, this.mob.vitals().mana() - 1.0D));
+                maintainBossRange(target, 7.0D, 15.0D);
+                return;
+            }
+            double d = dist(target);
+            if (brain.attackCooldown() == 0 && d <= p.castRange()) {
+                EnemyVitals.CastQuote preview = this.mob.vitals().quote(
+                        p.castManaCost(), p.tierCap(), false);
+                if (preview.allowed()) {
+                    this.mob.getNavigation().stop();
+                    if (this.prayerRingNext) {
+                        brain.forcePose(CombatPose.PRAYER_RING);
+                        this.mob.enemySound(SoundEvents.EVOKER_PREPARE_ATTACK, 0.7F, 0.65F);
+                    } else {
+                        brain.forcePose(CombatPose.PRAYER_CHANT);
+                        this.mob.enemySound(SoundEvents.EVOKER_CAST_SPELL, 0.65F, 1.15F);
+                    }
+                    this.mob.setTelegraphing(true);
+                    this.prayerRingNext = !this.prayerRingNext;
+                    return;
+                }
+            }
+            maintainBossRange(target, 7.0D, 15.0D);
+        }
+
+        private void resolvePrayerRingDamage() {
+            this.mob.enemySound(SoundEvents.WARDEN_SONIC_BOOM, 0.85F, 0.72F);
+            if (!(this.mob.level() instanceof ServerLevel server)) {
+                return;
+            }
+            double radiusSq = 4.8D * 4.8D;
+            for (Player player : server.players()) {
+                if (!player.isAlive() || player.isSpectator() || player.level() != server) {
+                    continue;
+                }
+                if (player.distanceToSqr(this.mob) <= radiusSq) {
+                    player.hurtServer(server, server.damageSources().mobAttack(this.mob),
+                            (float) (this.mob.prayerBrain().phase() == BossBrain.Phase.PHASE_3
+                                    ? 11.0D : 9.0D));
+                }
+            }
+        }
+
+        private void tickPrayerRampage(LivingEntity target) {
+            EnemyBrain brain = this.mob.brain();
+            this.mob.setHyperArmor(false);
+            brain.setPose(CombatPose.PRAYER_FERAL_RAMPAGE);
+            double d = dist(target);
+            if (this.prayerWindup > 0) {
+                this.mob.getNavigation().stop();
+                this.mob.setTelegraphing(true);
+                this.prayerWindup++;
+                if (this.prayerWindup >= 12) {
+                    this.prayerWindup = 0;
+                    this.mob.setTelegraphing(false);
+                    double yaw = Math.toRadians(this.mob.yBodyRot);
+                    double dx = target.getX() - this.mob.getX();
+                    double dz = target.getZ() - this.mob.getZ();
+                    if (EnemyBrain.inSector(dx, dz, yaw, 3.2D, Math.toRadians(60.0D))) {
+                        hit(target, 12.0D, 0.55D);
+                    }
+                    this.mob.swing(InteractionHand.MAIN_HAND);
+                    brain.setAttackCooldown(22);
+                    this.mob.enemySound(SoundEvents.PLAYER_ATTACK_SWEEP, 0.9F, 0.7F);
+                }
+                return;
+            }
+            this.mob.setTelegraphing(false);
+            if (brain.attackCooldown() == 0 && d <= 3.2D) {
+                this.prayerWindup = 1;
+                this.mob.setTelegraphing(true);
+                this.mob.getNavigation().stop();
+                this.mob.getLookControl().setLookAt(target, 30.0F, 30.0F);
+                this.mob.enemySound(SoundEvents.RAVAGER_ATTACK, 0.55F, 1.25F);
+                return;
+            }
+            if (d > 2.5D) {
+                chase(target, 1.25D, 2);
             } else {
                 this.mob.getNavigation().stop();
             }

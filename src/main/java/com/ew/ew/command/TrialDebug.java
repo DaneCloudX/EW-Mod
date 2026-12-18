@@ -151,6 +151,21 @@ public final class TrialDebug {
                 .then(Commands.literal("clear").executes(TrialDebug::clearRoom));
     }
 
+    /** S31：/ew debug boss <b1|b2> [seed] 直达双 Boss 专属场地（kind 显式覆盖，不改 forSite CORE）。 */
+    public static LiteralArgumentBuilder<CommandSourceStack> bossNode() {
+        return Commands.literal("boss")
+                .then(Commands.literal("b1")
+                        .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.BOSS_ARBITER))
+                        .then(Commands.argument("seed", LongArgumentType.longArg())
+                                .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.BOSS_ARBITER,
+                                        LongArgumentType.getLong(ctx, "seed")))))
+                .then(Commands.literal("b2")
+                        .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.BOSS_PRAYER))
+                        .then(Commands.argument("seed", LongArgumentType.longArg())
+                                .executes(ctx -> startRoom(ctx, RoomPlan.RoomKind.BOSS_PRAYER,
+                                        LongArgumentType.getLong(ctx, "seed")))));
+    }
+
     /** S28：/ew debug event <overdraft|observe|last_cast|experiment> 进入事件房。 */
     public static LiteralArgumentBuilder<CommandSourceStack> eventNode() {
         return Commands.literal("event")
@@ -305,6 +320,8 @@ public final class TrialDebug {
             case R5_PRAYER_HALL -> RoomPlan.r5DebugSeed();
             case R4_FREIGHT_SHAFT -> RoomPlan.r4DebugSeed();
             case R6_COGNITION_CORRIDOR -> RoomPlan.r6DebugSeed();
+            case BOSS_ARBITER -> RoomPlan.b1DebugSeed();
+            case BOSS_PRAYER -> RoomPlan.b2DebugSeed();
             default -> ctx.getSource().getPlayerOrException().getRandom().nextLong();
         };
         return startRoom(ctx, kind, seed);
@@ -333,11 +350,13 @@ public final class TrialDebug {
             case R5_PRAYER_HALL -> TrialRun.Room.NEST;
             case R4_FREIGHT_SHAFT -> TrialRun.Room.VAULT;
             case R6_COGNITION_CORRIDOR -> TrialRun.Room.RELAY;
+            case BOSS_ARBITER, BOSS_PRAYER -> TrialRun.Room.CORE;
             default -> throw new IllegalArgumentException("No debug trial site for room kind " + kind);
         };
         RoomPlan.Spec spec = switch (kind) {
             case R4_FREIGHT_SHAFT -> RoomPlan.freightSpec(seed);
             case R6_COGNITION_CORRIDOR -> RoomPlan.cognitionSpec(seed);
+            case BOSS_ARBITER, BOSS_PRAYER -> RoomPlan.bossSpec(kind, seed);
             default -> new RoomPlan.Spec(site, seed);
         };
         RoomRuntime room = RoomRuntime.create(level, spec, player);
@@ -351,6 +370,9 @@ public final class TrialDebug {
             room.setActProgress01(0.5D);
         } else if (kind == RoomPlan.RoomKind.R6_COGNITION_CORRIDOR) {
             room.setActProgress01(0.5D);
+        } else if (kind == RoomPlan.RoomKind.BOSS_ARBITER
+                || kind == RoomPlan.RoomKind.BOSS_PRAYER) {
+            room.setActProgress01(1.0D);
         }
         // Keep the arena chunks loaded while the player changes dimension.
         level.getChunkSource().addTicketWithRadius(net.minecraft.server.level.TicketType.ENDER_PEARL,
@@ -477,7 +499,43 @@ public final class TrialDebug {
                     PlayerStats.addSanity(owner, buildSanity);
                 }
             }
-            notifyOwner(room, "调试房间通关");
+            if (room.kind() == RoomPlan.RoomKind.BOSS_PRAYER) {
+                if (room.bossEndingRoute()
+                        == com.ew.ew.enemy.BossBrain.Prayer.EndingRoute.FULL_MUTATION) {
+                    notifyOwner(room, "第一幕终局 · 彻底异化（称号：弑信者）· 获裂信残核 · 断供节点 "
+                            + Math.max(0, 3 - room.bossEndingNodes()));
+                } else {
+                    notifyOwner(room, "第一幕终局 · 清醒终止（称号：止祷者）· 获静祷遗核 · 剩余理智 "
+                            + String.format(java.util.Locale.ROOT, "%.1f",
+                            room.bossEndingSanity()));
+                }
+                if (owner != null) {
+                    String report = room.bossEndingRoute()
+                            == com.ew.ew.enemy.BossBrain.Prayer.EndingRoute.FULL_MUTATION
+                            ? "第一幕终局：彻底异化／弑信者／裂信残核（断供节点 "
+                            + Math.max(0, 3 - room.bossEndingNodes()) + "）"
+                            : "第一幕终局：清醒终止／止祷者／静祷遗核（剩余理智 "
+                            + String.format(java.util.Locale.ROOT, "%.1f",
+                            room.bossEndingSanity()) + "，节点 " + room.bossEndingNodes() + "）";
+                    var saved = owner.getPersistentData().getCompoundOrEmpty(
+                            net.minecraft.world.entity.player.Player.PERSISTED_NBT_TAG);
+                    saved.putString("ew:last_trial", report);
+                    owner.getPersistentData().put(net.minecraft.world.entity.player.Player.PERSISTED_NBT_TAG,
+                            saved);
+                }
+            } else if (room.kind() == RoomPlan.RoomKind.BOSS_ARBITER) {
+                notifyOwner(room, "第一幕终局 · 仲裁终止（B1 Relc 终端仲裁机已停摆）");
+                if (owner != null) {
+                    var saved = owner.getPersistentData().getCompoundOrEmpty(
+                            net.minecraft.world.entity.player.Player.PERSISTED_NBT_TAG);
+                    saved.putString("ew:last_trial",
+                            "第一幕终局：仲裁终止／B1 Relc 终端仲裁机");
+                    owner.getPersistentData().put(net.minecraft.world.entity.player.Player.PERSISTED_NBT_TAG,
+                            saved);
+                }
+            } else {
+                notifyOwner(room, "调试房间通关");
+            }
         } else if (outcome == RoomRuntime.Outcome.FAILED) {
             notifyOwner(room, "敌人异常离场");
         }
@@ -633,6 +691,7 @@ public final class TrialDebug {
             case M1_DISGUISED -> 10.0D;
             case M7_ARCHER, M7_EMPTY_STRING -> 12.0D;
             case M8_ANALYZER -> 10.0D;
+            case B1_ARBITER, B2_PRAYER -> 10.0D;
             case M5_SUPPORT -> 6.0D;
             case M3_STRIKER -> 6.0D;
             default -> 4.0D;

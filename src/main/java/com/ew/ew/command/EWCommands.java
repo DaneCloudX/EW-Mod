@@ -194,6 +194,7 @@ public final class EWCommands {
                         .then(com.ew.ew.command.TrialDebug.roomNode())
                         .then(com.ew.ew.command.TrialDebug.eventNode())
                         .then(com.ew.ew.command.TrialDebug.buildNode())
+                        .then(com.ew.ew.command.TrialDebug.bossNode())
                         .then(com.ew.ew.command.TrialDebug.budgetNode()))
                 .then(com.ew.ew.command.TrialDebug.pingNode())
                 .then(Commands.literal("spell").requires(EWCommands::gamemaster)

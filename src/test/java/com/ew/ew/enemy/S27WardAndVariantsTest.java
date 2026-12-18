@@ -48,7 +48,7 @@ class S27WardAndVariantsTest {
 
     @Test
     void s27ProfilesMatchFrozenNumbersAndZeroManaRules() {
-        assertEquals(18, EnemyKind.values().length, "S30 total public enemy kinds");
+        assertEquals(20, EnemyKind.values().length, "S31 total public enemy kinds");
         for (EnemyKind kind : List.of(EnemyKind.M13_WARDEN, EnemyKind.M3_STRIKER,
                 EnemyKind.M7_EMPTY_STRING, EnemyKind.PASSIVE_PATIENT)) {
             assertTrue(kind.implemented(), kind + " must be spawnable in S27");

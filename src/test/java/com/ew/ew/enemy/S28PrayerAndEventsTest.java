@@ -48,7 +48,7 @@ class S28PrayerAndEventsTest {
 
     @Test
     void s28EnemyProfilesPosesVariantAndPerceptionAreFrozen() {
-        assertEquals(18, EnemyKind.values().length);
+        assertEquals(20, EnemyKind.values().length);
         assertEquals(List.of("m6_eroder", "m6_hollow", "m9_sufferer"),
                 List.of(EnemyKind.M6_ERODER.id(), EnemyKind.M6_HOLLOW.id(),
                         EnemyKind.M9_SUFFERER.id()));

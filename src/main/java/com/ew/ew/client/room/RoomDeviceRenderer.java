@@ -3,6 +3,9 @@ package com.ew.ew.client.room;
 import com.ew.ew.EWMod;
 import com.ew.ew.client.RuneGeometry;
 import com.ew.ew.client.enemy.EnemyEffects;
+import com.ew.ew.enemy.BossBrain;
+import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.enemy.TrialHumanoid;
 import com.ew.ew.trial.room.RoomDevices;
 import com.ew.ew.trial.room.RoomDevices.DeviceState;
 import com.ew.ew.trial.room.RoomDevices.DeviceView;
@@ -90,6 +93,8 @@ public final class RoomDeviceRenderer {
                 case R5_INNER_BASIN -> drawInnerBasin(quadVc, pose, cam, d, continuousTick, false);
                 case EVENT_OPTION -> drawEventOption(quadVc, pose, cam, d, continuousTick, seconds, false);
                 case R4_TEMP_CACHE -> drawTempCache(quadVc, pose, cam, d, continuousTick, seconds, false);
+                case B1_MODULE_TERMINAL -> drawArbiterTerminal(quadVc, pose, cam, d, continuousTick, seconds, false);
+                case B2_MANA_NODE -> drawPrayerManaNode(quadVc, pose, cam, level, d, continuousTick, seconds, partialTick, false);
                 default -> {
                 }
             }
@@ -120,6 +125,9 @@ public final class RoomDeviceRenderer {
                 case R6_HIDDEN_SWITCH -> drawHiddenSwitch(lineVc, pose, cam, playerPos, d,
                         seconds, perceptionOn, perceptionPulse);
                 case SCOUT_PING -> drawScoutPing(lineVc, pose, cam, d, seconds);
+                case B1_MODULE_TERMINAL -> drawArbiterTerminal(lineVc, pose, cam, d, continuousTick, seconds, true);
+                case B1_COVER_PILLAR -> drawArbiterCoverPillar(lineVc, pose, cam, d, seconds);
+                case B2_MANA_NODE -> drawPrayerManaNode(lineVc, pose, cam, level, d, continuousTick, seconds, partialTick, true);
             }
         }
         // S28 R5 内外环地面清晰界环（存在未中断祭坛时显示；玩家踏出外环即轻脉动淡紫提示进内环）。
@@ -543,6 +551,204 @@ public final class RoomDeviceRenderer {
         pose.translate(cx - cam.x, cy - cam.y, cz - cam.z);
         drawHorizontalArc(vc, pose.last(), 0.0D, Math.PI * 2.0D * ratio,
                 0.54D, 0.62D, 24, rgb, 0.85F * fade);
+        pose.popPose();
+    }
+
+    // ================================================================ S31 双 Boss 专属装置渲染
+
+    /**
+     * S31 B1 三座外围模块封锁终端：
+     * 按 visualFlags（0=HEAVY 琥珀 / 1=STRIKER 青蓝 / 2=BOW 银白）呈现对应全息图标；
+     * LOCK_ACTIVE 期间浮现清晰收缩倒计时外环（240t = 12s）。
+     */
+    private static void drawArbiterTerminal(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                            DeviceView d, double tick, double seconds, boolean edges) {
+        int modIdx = d.visualFlags() & 3;
+        boolean locked = d.state() == DeviceState.LOCK_ACTIVE;
+        int modRgb = switch (modIdx) {
+            case 1 -> 0x5CEBF5; // STRIKER
+            case 2 -> 0xB8E6FF; // BOW
+            default -> 0xFFB84D; // HEAVY
+        };
+        int mainRgb = locked ? 0xFFD966 : modRgb;
+        double bob = Math.sin(tick * 0.11D + d.id()) * 0.05D;
+        double cx = d.x() + 0.5D;
+        double cy = d.y() + 2.38D + bob;
+        double cz = d.z() + 0.5D;
+
+        if (!edges) {
+            pose.pushPose();
+            pose.translate(cx - cam.x, cy - cam.y, cz - cam.z);
+            pose.mulPose(Axis.YP.rotation((float) Math.atan2(facingX(d.facingOrdinal()), facingZ(d.facingOrdinal()))));
+            pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            debugQuad3D(vc, pose.last(),
+                    -0.36D, 0.0D, -0.36D, 0.36D, 0.0D, -0.36D,
+                    0.36D, 0.0D, 0.36D, -0.36D, 0.0D, 0.36D,
+                    mainRgb, locked ? 0.34F : 0.22F);
+            pose.popPose();
+            return;
+        }
+
+        // 水平状态环 / 封锁倒计时收缩弧
+        pose.pushPose();
+        pose.translate(cx - cam.x, (d.y() + 2.02D) - cam.y, cz - cam.z);
+        if (locked) {
+            float rem = Mth.clamp(d.interactionTicks() / (float) BossBrain.Arbiter.LOCKOUT_TICKS, 0.0F, 1.0F);
+            drawHorizontalRing(vc, pose.last(), 0.52D, 0.020D, 0x566470, 0.48F, 24);
+            if (rem > 0.01F) {
+                drawHorizontalArc(vc, pose.last(), 0.0D, Math.PI * 2.0D * rem,
+                        0.56D, 0.64D, 28, 0xFFD966, 0.95F);
+            }
+        } else {
+            double spin = seconds * 1.35D;
+            for (int i = 0; i < 3; i++) {
+                double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+                drawHorizontalArc(vc, pose.last(), a0, a0 + 1.32D, 0.46D, 0.51D, 10, modRgb, 0.85F);
+            }
+        }
+        pose.popPose();
+
+        // 面向中庭的模块几何符号框
+        pose.pushPose();
+        pose.translate(cx - cam.x, cy - cam.y, cz - cam.z);
+        pose.mulPose(Axis.YP.rotation((float) Math.atan2(facingX(d.facingOrdinal()), facingZ(d.facingOrdinal()))));
+        pose.mulPose(Axis.XP.rotationDegrees(-90.0F));
+        PoseStack.Pose mat = pose.last();
+        int rim = RuneGeometry.color(mainRgb, 0.92D);
+        for (int s : new int[]{-1, 1}) {
+            double o = s * 0.36D;
+            RuneGeometry.quad(vc, mat, -0.37D, o - 0.014D, 0.37D, o - 0.014D, 0.37D, o + 0.014D, -0.37D, o + 0.014D, rim);
+            RuneGeometry.quad(vc, mat, o - 0.014D, -0.37D, o + 0.014D, -0.37D, o + 0.014D, 0.37D, o - 0.014D, 0.37D, rim);
+        }
+        if (locked) {
+            // 封锁 X 锁标
+            RuneGeometry.quad(vc, mat, -0.22D, -0.24D, -0.16D, -0.24D, 0.22D, 0.24D, 0.16D, 0.24D, rim);
+            RuneGeometry.quad(vc, mat, 0.16D, -0.24D, 0.22D, -0.24D, -0.16D, 0.24D, -0.22D, 0.24D, rim);
+        } else if (modIdx == 0) {
+            // HEAVY：粗竖剑柱 + 横护手
+            RuneGeometry.quad(vc, mat, -0.04D, -0.24D, 0.04D, -0.24D, 0.04D, 0.24D, -0.04D, 0.24D, rim);
+            RuneGeometry.quad(vc, mat, -0.20D, -0.08D, 0.20D, -0.08D, 0.20D, -0.02D, -0.20D, -0.02D, rim);
+        } else if (modIdx == 1) {
+            // STRIKER：双斜疾驰尖刃
+            RuneGeometry.quad(vc, mat, -0.22D, -0.16D, -0.14D, -0.16D, 0.06D, 0.20D, -0.02D, 0.20D, rim);
+            RuneGeometry.quad(vc, mat, 0.02D, -0.16D, 0.10D, -0.16D, 0.24D, 0.20D, 0.16D, 0.20D, rim);
+        } else {
+            // BOW：准星菱心 + 十字
+            RuneGeometry.quad(vc, mat, -0.22D, -0.02D, 0.22D, -0.02D, 0.22D, 0.02D, -0.22D, 0.02D, rim);
+            RuneGeometry.quad(vc, mat, -0.02D, -0.22D, 0.02D, -0.22D, 0.02D, 0.22D, -0.02D, 0.22D, rim);
+        }
+        pose.popPose();
+    }
+
+    /** S31 B1 六根白名单掩体柱：完好时呈现克制的顶部琥珀战术定位环，破拆后零残留。 */
+    private static void drawArbiterCoverPillar(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                               DeviceView d, double seconds) {
+        if (d.state() != DeviceState.STRUCTURE_INTACT) {
+            return;
+        }
+        float pulse = 0.40F + 0.16F * (float) Math.sin(seconds * 2.2D + d.id());
+        pose.pushPose();
+        pose.translate(d.x() + 0.5D - cam.x, d.y() + 3.06D - cam.y, d.z() + 0.5D - cam.z);
+        drawHorizontalRing(vc, pose.last(), 0.48D, 0.020D, 0xE6B866, pulse, 16);
+        pose.popPose();
+    }
+
+    /**
+     * S31 B2 三座三角精神力补给节点：
+     * 存活时悬浮圣瓷冷青晶核，并直接向场上活着的未异化 B2 胸口发射流动的供能光丝！
+     * 引导断供时显示青白读条环；断供完成后彻底熄灭断链。
+     */
+    private static void drawPrayerManaNode(VertexConsumer vc, PoseStack pose, Vec3 cam,
+                                           ClientLevel level, DeviceView d,
+                                           double tick, double seconds, float partialTick, boolean edges) {
+        double cx = d.x() + 0.5D;
+        double cy = d.y() + 2.48D;
+        double cz = d.z() + 0.5D;
+        if (d.state() == DeviceState.NODE_DISRUPTED) {
+            if (edges) {
+                pose.pushPose();
+                pose.translate(cx - cam.x, (d.y() + 2.06D) - cam.y, cz - cam.z);
+                drawHorizontalRing(vc, pose.last(), 0.30D, 0.016D, 0x556372, 0.42F, 20);
+                pose.popPose();
+            }
+            return;
+        }
+        boolean channeling = d.state() == DeviceState.CHANNELING;
+        float prog = d.durationTicks() > 0
+                ? Mth.clamp(d.interactionTicks() / (float) d.durationTicks(), 0.0F, 1.0F)
+                : 0.0F;
+        double bob = Math.sin(tick * 0.10D + d.id() * 1.7D) * 0.06D;
+        int mainRgb = channeling ? 0x5CEBF5 : 0xD8F4FF;
+        int accentRgb = channeling ? 0xFFFFFF : 0x73ECF3;
+
+        if (!edges) {
+            pose.pushPose();
+            pose.translate(cx - cam.x, cy + bob - cam.y, cz - cam.z);
+            pose.mulPose(Axis.YP.rotation((float) (seconds * 1.4D + d.id())));
+            PoseStack.Pose cMat = pose.last();
+            debugQuad3D(vc, cMat, -0.22D, 0.0D, 0.0D, 0.0D, 0.36D, 0.0D,
+                    0.22D, 0.0D, 0.0D, 0.0D, -0.36D, 0.0D, mainRgb, 0.34F);
+            debugQuad3D(vc, cMat, 0.0D, 0.0D, -0.22D, 0.0D, 0.36D, 0.0D,
+                    0.0D, 0.0D, 0.22D, 0.0D, -0.36D, 0.0D, mainRgb, 0.34F);
+            pose.popPose();
+            return;
+        }
+
+        // 1. 节点三段圣环 + 断供读条弧
+        pose.pushPose();
+        pose.translate(cx - cam.x, (d.y() + 2.10D) - cam.y, cz - cam.z);
+        double spin = seconds * (channeling ? 2.8D : 1.05D);
+        for (int i = 0; i < 3; i++) {
+            double a0 = spin + i * (Math.PI * 2.0D / 3.0D);
+            drawHorizontalArc(vc, pose.last(), a0, a0 + 1.40D, 0.56D, 0.61D, 10, mainRgb, 0.86F);
+        }
+        if (channeling && prog > 0.01F) {
+            drawHorizontalArc(vc, pose.last(), 0.0D, Math.PI * 2.0D * prog,
+                    0.40D, 0.48D, 24, 0x5CEBF5, 0.96F);
+        }
+        pose.popPose();
+
+        // 2. 悬浮晶核 3D 线框 + 直连 B2 胸口的流动供能光丝！
+        pose.pushPose();
+        pose.translate(-cam.x, -cam.y, -cam.z);
+        PoseStack.Pose wMat = pose.last();
+        double py = cy + bob;
+        double r = 0.26D;
+        double h = 0.42D;
+        for (int i = 0; i < 4; i++) {
+            double a = spin + i * Math.PI * 0.5D;
+            double b = a + Math.PI * 0.5D;
+            double ax = cx + Math.cos(a) * r, az = cz + Math.sin(a) * r;
+            double bx = cx + Math.cos(b) * r, bz = cz + Math.sin(b) * r;
+            drawRibbon(vc, wMat, cam, ax, py, az, cx, py + h, cz, 0.018D, mainRgb, 0.92D);
+            drawRibbon(vc, wMat, cam, ax, py, az, cx, py - h, cz, 0.018D, accentRgb, 0.80D);
+            drawRibbon(vc, wMat, cam, ax, py, az, bx, py, bz, 0.016D, mainRgb, 0.84D);
+        }
+
+        // 查找活着的未异化 B2_PRAYER，拉出圣瓷青白供能流丝（让玩家 1 秒懂节点在给 Boss 无限回蓝！）
+        TrialHumanoid prayerBoss = null;
+        for (Entity entity : level.entitiesForRendering()) {
+            if (entity instanceof TrialHumanoid th && th.isAlive()
+                    && th.getKind() == EnemyKind.B2_PRAYER && !th.isPrayerMutated()) {
+                prayerBoss = th;
+                break;
+            }
+        }
+        if (prayerBoss != null) {
+            Vec3 bp = prayerBoss.getPosition(partialTick);
+            double tx = bp.x;
+            double ty = bp.y + 1.55D;
+            double tz = bp.z;
+            drawRibbon(vc, wMat, cam, cx, py, cz, tx, ty, tz, 0.068D, 0x73ECF3, 0.30D);
+            drawRibbon(vc, wMat, cam, cx, py, cz, tx, ty, tz, 0.022D, 0xF0FAFF, 0.92D);
+            for (int i = 0; i < 3; i++) {
+                double t0 = (seconds * 0.82D + i / 3.0D + d.id() * 0.17D) % 1.0D;
+                double t1 = Math.min(1.0D, t0 + 0.10D);
+                double p0x = Mth.lerp(t0, cx, tx), p0y = Mth.lerp(t0, py, ty), p0z = Mth.lerp(t0, cz, tz);
+                double p1x = Mth.lerp(t1, cx, tx), p1y = Mth.lerp(t1, py, ty), p1z = Mth.lerp(t1, cz, tz);
+                drawRibbon(vc, wMat, cam, p0x, p0y, p0z, p1x, p1y, p1z, 0.062D, 0xFFFFFF, 0.94D);
+            }
+        }
         pose.popPose();
     }
 

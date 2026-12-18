@@ -825,7 +825,8 @@ class RoomRuntimeDevicesTest {
         assertEquals(List.of("R1_OBSERVATION", "R2_POWER_ARRAY", "M12_TERMINAL",
                         "R3_RECORD_TERMINAL", "R5_PRAYER_ALTAR", "R5_INNER_BASIN",
                         "EVENT_OPTION", "R4_BREAKABLE", "R4_TEMP_CACHE",
-                        "R6_HIDDEN_SWITCH", "SCOUT_PING"),
+                        "R6_HIDDEN_SWITCH", "SCOUT_PING",
+                        "B1_MODULE_TERMINAL", "B1_COVER_PILLAR", "B2_MANA_NODE"),
                 Arrays.stream(DeviceType.values()).map(Enum::name).toList());
         assertEquals(List.of("ACTIVE", "CHANNELING", "DISABLED",
                         "POWER_HOLD", "POWER_CUT", "POWER_TRANSFER", "POWER_DESTROYED",
@@ -835,7 +836,8 @@ class RoomRuntimeDevicesTest {
                         "EVENT_LOCKED", "STRUCTURE_INTACT", "STRUCTURE_BROKEN",
                         "CACHE_SEALED", "CACHE_AVAILABLE", "CACHE_COLLECTED",
                         "CACHE_CONSUMED_BY_MOB", "SWITCH_CONCEALED", "SWITCH_TRIGGERED",
-                        "PING_ACTIVE"),
+                        "PING_ACTIVE", "LOCK_AVAILABLE", "LOCK_ACTIVE",
+                        "NODE_ACTIVE", "NODE_DISRUPTED"),
                 Arrays.stream(DeviceState.values()).map(Enum::name).toList());
         assertEquals(List.of("INTERACT", "SET_HOLD", "SET_CUT", "SET_TRANSFER", "SET_DESTROY", "ARM_BACK"),
                 Arrays.stream(Action.values()).map(Enum::name).toList());

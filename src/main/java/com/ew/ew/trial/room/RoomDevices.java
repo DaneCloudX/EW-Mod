@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 
 import com.ew.ew.enemy.EnemyProfile.EnemyKind;
+import com.ew.ew.enemy.BossBrain;
 import com.ew.ew.trial.RunEventState;
 
 /**
@@ -55,7 +56,13 @@ public final class RoomDevices {
         /** S30 R6 隐藏认知机关（全队共享触发）。 */
         R6_HIDDEN_SWITCH,
         /** S30 低理智手动侦察标点（8 秒自动过期）。 */
-        SCOUT_PING
+        SCOUT_PING,
+        /** S31 B1 三座外围模块封锁终端（HEAVY/STRIKER/BOW）。 */
+        B1_MODULE_TERMINAL,
+        /** S31 B1 六根白名单可破坏掩体柱（由重砸破拆）。 */
+        B1_COVER_PILLAR,
+        /** S31 B2 三座三角精神力补给节点（P2/P3 可断供）。 */
+        B2_MANA_NODE
     }
 
     public enum DeviceState {
@@ -101,7 +108,15 @@ public final class RoomDevices {
         /** S30：R6 隐藏机关已触发（共享阵营幂等）。 */
         SWITCH_TRIGGERED,
         /** S30：侦察标点生效中。 */
-        PING_ACTIVE
+        PING_ACTIVE,
+        /** S31：B1 模块封锁终端可被启动。 */
+        LOCK_AVAILABLE,
+        /** S31：B1 模块封锁生效中（240t）。 */
+        LOCK_ACTIVE,
+        /** S31：B2 补给节点存活供能。 */
+        NODE_ACTIVE,
+        /** S31：B2 补给节点已永久断供。 */
+        NODE_DISRUPTED
     }
 
     public enum Action {
@@ -228,6 +243,11 @@ public final class RoomDevices {
     public static final int SCOUT_PING_DURATION_TICKS = 160;
     public static final int MAX_SCOUT_PINGS_PER_SENDER = 3;
     public static final double SCOUT_SANITY_THRESHOLD = 0.70D;
+    /** S31 B1 模块封锁终端交互距离 / 封锁时长。 */
+    public static final double B1_TERMINAL_RANGE = 4.0D;
+    public static final int B1_LOCK_DURATION_TICKS = 240;
+    /** S31 B2 节点引导断供时长。 */
+    public static final int B2_NODE_CHANNEL_TICKS = 20;
 
     private static final double EPS = 1.0E-9D;
 
@@ -279,6 +299,10 @@ public final class RoomDevices {
     public record HiddenSwitchTrigger(int deviceId, int switchIndex, int playerId) {
     }
 
+    /** S31 B1 终端启动模块封锁的结果；moduleOrdinal = 0/1/2（HEAVY/STRIKER/BOW）。 */
+    public record ModuleLock(int deviceId, int moduleOrdinal, int playerId) {
+    }
+
     /**
      * 一次 tick / 一次交互产生的外部效果。运行时不直接改状态，只消费本对象。
      * 字段默认值 = 无效果（0 / 空表 / -1）。
@@ -291,6 +315,7 @@ public final class RoomDevices {
         private final List<CachePickup> cachePickups = new ArrayList<>();
         private final List<BrokenStructure> brokenStructures = new ArrayList<>();
         private final List<HiddenSwitchTrigger> hiddenSwitchTriggers = new ArrayList<>();
+        private final List<ModuleLock> moduleLocks = new ArrayList<>();
         private final List<Integer> observationsCompleted = new ArrayList<>();
         private boolean allObservationDisabled;
         private boolean shatterDrainEnemyMana;
@@ -330,6 +355,10 @@ public final class RoomDevices {
             return Collections.unmodifiableList(hiddenSwitchTriggers);
         }
 
+        public List<ModuleLock> moduleLocks() {
+            return Collections.unmodifiableList(moduleLocks);
+        }
+
         /** 本 tick 所有 R1 观测装置首次全部进入 DISABLED（仅触发一次）。 */
         public boolean allObservationDisabled() {
             return allObservationDisabled;
@@ -358,6 +387,7 @@ public final class RoomDevices {
             return ambushes.isEmpty() && supplies.isEmpty() && basinGrants.isEmpty()
                     && eventSelections.isEmpty() && cachePickups.isEmpty()
                     && brokenStructures.isEmpty() && hiddenSwitchTriggers.isEmpty()
+                    && moduleLocks.isEmpty()
                     && observationsCompleted.isEmpty()
                     && !allObservationDisabled && !shatterDrainEnemyMana
                     && enemyManaPerEnemy == 0.0D && playerManaGrant == 0.0D;
@@ -428,6 +458,8 @@ public final class RoomDevices {
     private long lastTick;
     /** 动态侦察标点使用高段 id，绝不与静态房间装置 id（0..）冲突。 */
     private int nextPingDeviceId = 1_000_000;
+    /** B2 补给节点在 P1 不可断供；进入 P2/P3 后由运行时开启。 */
+    private boolean bossNodesDisruptable;
 
     private RoomDevices(List<Device> devices) {
         // SCOUT_PING 是运行期动态增删的只读 DeviceView 源；静态 0.. 装置仍由工厂确定性生成。
@@ -447,6 +479,8 @@ public final class RoomDevices {
             case EVENT_CHAMBER -> event(RunEventState.EventKind.pickForSeed(spec.seed()));
             case R4_FREIGHT_SHAFT -> r4();
             case R6_COGNITION_CORRIDOR -> r6();
+            case BOSS_ARBITER -> b1();
+            case BOSS_PRAYER -> b2();
             case LEGACY -> new RoomDevices(List.of());
         };
     }
@@ -562,6 +596,39 @@ public final class RoomDevices {
             list.add(new Device(i, DeviceType.R6_HIDDEN_SWITCH, anchor.x(), anchor.y(),
                     anchor.z(), anchor.facingOrdinal(), false, DeviceState.SWITCH_CONCEALED,
                     0, 0.0D, i));
+        }
+        return new RoomDevices(list);
+    }
+
+    /**
+     * S31 B1 专属装置：id0/1/2 三座模块封锁终端（visualFlags=HEAVY/STRIKER/BOW），
+     * id3..8 六根白名单掩体柱（visualFlags=pillarIndex，初始 STRUCTURE_INTACT）。
+     */
+    public static RoomDevices b1() {
+        List<Device> list = new ArrayList<>(9);
+        for (int i = 0; i < RoomPlan.B1_TERMINALS.size(); i++) {
+            RoomPlan.Anchor terminal = RoomPlan.B1_TERMINALS.get(i);
+            list.add(new Device(i, DeviceType.B1_MODULE_TERMINAL,
+                    terminal.x(), terminal.y(), terminal.z(), terminal.facingOrdinal(),
+                    false, DeviceState.LOCK_AVAILABLE, 0, 0.0D, i));
+        }
+        for (int i = 0; i < RoomPlan.B1_PILLARS.size(); i++) {
+            RoomPlan.Anchor pillar = RoomPlan.B1_PILLARS.get(i);
+            list.add(new Device(3 + i, DeviceType.B1_COVER_PILLAR,
+                    pillar.x(), pillar.y(), pillar.z(), pillar.facingOrdinal(),
+                    false, DeviceState.STRUCTURE_INTACT, 0, 0.0D, i));
+        }
+        return new RoomDevices(list);
+    }
+
+    /** S31 B2 专属装置：三座三角补给节点（id0/1/2，NODE_ACTIVE，P1 不可断供）。 */
+    public static RoomDevices b2() {
+        List<Device> list = new ArrayList<>(3);
+        for (int i = 0; i < RoomPlan.B2_NODES.size(); i++) {
+            RoomPlan.Anchor node = RoomPlan.B2_NODES.get(i);
+            list.add(new Device(i, DeviceType.B2_MANA_NODE,
+                    node.x(), node.y(), node.z(), node.facingOrdinal(),
+                    false, DeviceState.NODE_ACTIVE, 0, 0.0D, i));
         }
         return new RoomDevices(list);
     }
@@ -823,6 +890,22 @@ public final class RoomDevices {
                 }
             }
         }
+        // S31 B1 重刃 P3 同样只按落点与白名单 1×3 掩体柱切换状态，绝不触发自由爆炸。
+        for (Device d : devices) {
+            if (d.type != DeviceType.B1_COVER_PILLAR || d.state != DeviceState.STRUCTURE_INTACT) {
+                continue;
+            }
+            double dx = d.x + 0.5D - impactX;
+            double dz = d.z + 0.5D - impactZ;
+            if (Math.hypot(dx, dz) > BREAKER_SMASH_RANGE) {
+                continue;
+            }
+            int pillarIndex = d.visualFlags & 0xF;
+            d.state = DeviceState.STRUCTURE_BROKEN;
+            d.stateStartTick = lastTick;
+            d.interactionTicks = 0;
+            events.brokenStructures.add(new BrokenStructure(d.id, pillarIndex));
+        }
         return events;
     }
 
@@ -919,6 +1002,11 @@ public final class RoomDevices {
             case SCOUT_PING -> {
                 // S30：侦察标点只由 /ew ping 命令创建，不能右键改状态。
             }
+            case B1_MODULE_TERMINAL -> useModuleTerminal(d, playerId, distance, now, events);
+            case B1_COVER_PILLAR -> {
+                // S31：掩体柱只能被 B1 重刃 / M10 重砸白名单破拆，玩家右键无效。
+            }
+            case B2_MANA_NODE -> useManaNode(d, playerId, distance, now);
         }
         return events;
     }
@@ -1108,6 +1196,92 @@ public final class RoomDevices {
         events.hiddenSwitchTriggers.add(new HiddenSwitchTrigger(d.id, d.visualFlags & 0xF, playerId));
     }
 
+    // ---- S31 B1 模块封锁终端 / B2 补给节点
+
+    private void useModuleTerminal(Device d, int playerId, double distance, long now, Events events) {
+        if (d.type != DeviceType.B1_MODULE_TERMINAL || d.state != DeviceState.LOCK_AVAILABLE) {
+            return;
+        }
+        if (!(distance >= 0.0D) || !Double.isFinite(distance) || distance > B1_TERMINAL_RANGE) {
+            return;
+        }
+        if (activeLockCount() >= BossBrain.Arbiter.MAX_SIMULTANEOUS_LOCKS) {
+            return;
+        }
+        d.state = DeviceState.LOCK_ACTIVE;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.durationTicks = B1_LOCK_DURATION_TICKS;
+        d.interactionTicks = B1_LOCK_DURATION_TICKS;
+        events.moduleLocks.add(new ModuleLock(d.id, d.visualFlags & 0xF, playerId));
+    }
+
+    private void useManaNode(Device d, int playerId, double distance, long now) {
+        if (d.type != DeviceType.B2_MANA_NODE || !bossNodesDisruptable
+                || d.state != DeviceState.NODE_ACTIVE) {
+            return;
+        }
+        if (!(distance >= 0.0D) || !Double.isFinite(distance)
+                || distance > CHANNEL_START_RANGE) {
+            return;
+        }
+        d.state = DeviceState.CHANNELING;
+        d.stateStartTick = now;
+        d.targetEntityId = playerId;
+        d.interactionTicks = 0;
+        d.durationTicks = B2_NODE_CHANNEL_TICKS;
+    }
+
+    /** 当前进行中的 B1 模块封锁数（仅 LOCK_ACTIVE）；供并发上限裁决与测试读取。 */
+    public int activeLockCount() {
+        int count = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.B1_MODULE_TERMINAL && d.state == DeviceState.LOCK_ACTIVE) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** 当前仍供能的 B2 节点数（NODE_ACTIVE 或正在 20t 引导的 CHANNELING）。 */
+    public int activeManaNodeCount() {
+        int count = 0;
+        for (Device d : devices) {
+            if (d.type == DeviceType.B2_MANA_NODE
+                    && (d.state == DeviceState.NODE_ACTIVE || d.state == DeviceState.CHANNELING)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public void setBossNodesDisruptable(boolean disruptable) {
+        this.bossNodesDisruptable = disruptable;
+        if (!disruptable) {
+            for (Device d : devices) {
+                if (d.type == DeviceType.B2_MANA_NODE && d.state == DeviceState.CHANNELING) {
+                    d.state = DeviceState.NODE_ACTIVE;
+                    d.targetEntityId = 0;
+                    d.interactionTicks = 0;
+                    d.durationTicks = 0;
+                }
+            }
+        }
+    }
+
+    public boolean bossNodesDisruptable() {
+        return this.bossNodesDisruptable;
+    }
+
+    /** 兼容命名：B2 节点是否允许断供。 */
+    public void setNodesDisruptable(boolean disruptable) {
+        setBossNodesDisruptable(disruptable);
+    }
+
+    public boolean nodesDisruptable() {
+        return bossNodesDisruptable();
+    }
+
     // ---- R2 四态
 
     /** 普通右键循环：HOLD → CUT → TRANSFER → HOLD（DESTROYED 永久拒绝）。 */
@@ -1265,6 +1439,11 @@ public final class RoomDevices {
                 case R6_HIDDEN_SWITCH -> {
                     // S30：隐藏机关只由玩家一次性右键触发，全队共享状态。
                 }
+                case B1_MODULE_TERMINAL -> tickModuleTerminal(d);
+                case B1_COVER_PILLAR -> {
+                    // S31：掩体柱只由白名单重砸破拆，无自动衰减。
+                }
+                case B2_MANA_NODE -> tickManaNode(d, now, input);
             }
         }
         devices.removeIf(d -> d.type == DeviceType.SCOUT_PING
@@ -1279,6 +1458,49 @@ public final class RoomDevices {
             events.allObservationDisabled = true;
         }
         return events;
+    }
+
+    private void tickModuleTerminal(Device d) {
+        if (d.state != DeviceState.LOCK_ACTIVE) {
+            return;
+        }
+        d.interactionTicks = Math.max(0, d.interactionTicks - 1);
+        d.durationTicks = Math.max(0, d.durationTicks - 1);
+        if (d.interactionTicks <= 0 || d.durationTicks <= 0) {
+            d.state = DeviceState.LOCK_AVAILABLE;
+            d.targetEntityId = 0;
+            d.interactionTicks = 0;
+            d.durationTicks = 0;
+        }
+    }
+
+    private void tickManaNode(Device d, long now, TickInput input) {
+        if (d.state != DeviceState.CHANNELING) {
+            return;
+        }
+        if (!bossNodesDisruptable) {
+            d.state = DeviceState.NODE_ACTIVE;
+            d.targetEntityId = 0;
+            d.interactionTicks = 0;
+            d.durationTicks = 0;
+            return;
+        }
+        double distance = input.channelDistance(d.id, d.targetEntityId);
+        if (!(distance >= 0.0D) || distance > CHANNEL_KEEP_RANGE) {
+            d.state = DeviceState.NODE_ACTIVE;
+            d.targetEntityId = 0;
+            d.interactionTicks = 0;
+            d.durationTicks = 0;
+            return;
+        }
+        d.interactionTicks++;
+        if (d.interactionTicks >= B2_NODE_CHANNEL_TICKS) {
+            d.state = DeviceState.NODE_DISRUPTED;
+            d.stateStartTick = now;
+            d.targetEntityId = 0;
+            d.interactionTicks = B2_NODE_CHANNEL_TICKS;
+            d.durationTicks = B2_NODE_CHANNEL_TICKS;
+        }
     }
 
     private void tickObservation(Device d, long now, TickInput input, Events events) {

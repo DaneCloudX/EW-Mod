@@ -5,6 +5,7 @@ import com.ew.ew.client.HudKit;
 import com.ew.ew.client.room.ClientRoomStore;
 import com.ew.ew.config.EWClientConfig;
 import com.ew.ew.enemy.AdaptiveArmor;
+import com.ew.ew.enemy.BossBrain;
 import com.ew.ew.enemy.EnemyLinks;
 import com.ew.ew.enemy.EnemyLock;
 import com.ew.ew.enemy.EnemyProfile;
@@ -86,13 +87,20 @@ public final class EnemyHudLayer implements GuiLayer {
         // 1. 低理智异常感知：极淡的暗紫四角呼吸暗角 + 右下角微小状态提示；R5 外环侵蚀时同区轻提醒。
         renderPerceptionAtmosphere(graphics, minecraft.font, player, w, h, dt);
 
-        // 2. M7 观测长弓手：准星外圈 60/144fps 丝滑方向锁定弧（纯图形无文字提示）。
+        // 2. M7 观测长弓手 & B1 长弓模块：准星外圈 60/144fps 丝滑方向锁定弧（纯图形无文字提示）。
         renderArcherLockArcs(graphics, level, player, cx, cy, partialTick, dt);
 
-        // 3. 屏幕上方居中：目标生命 / 理智 / 精神力 / M5 连线信息栏。
+        // 3. S31 常驻顶部多阶段 Boss 血条（场上存在任意 Boss 即自动显示，带 70%/35% 阶段刻度与专属机制状态）。
+        TrialHumanoid activeBoss = findActiveBoss(level);
+        int targetBarY = 10;
+        if (activeBoss != null) {
+            targetBarY = renderTopBossBar(graphics, minecraft.font, activeBoss, cx) + 8;
+        }
+
+        // 4. 屏幕上方居中：常规目标生命 / 理智 / 精神力 / M5 连线信息栏（瞄准 Boss 本身时不重复绘制）。
         TrialHumanoid aimed = pickAimedEnemy(level, player, partialTick);
-        if (aimed != null) {
-            renderTopTargetBar(graphics, minecraft.font, level, aimed, cx);
+        if (aimed != null && aimed != activeBoss) {
+            renderTopTargetBar(graphics, minecraft.font, level, aimed, cx, targetBarY);
         }
     }
 
@@ -168,7 +176,9 @@ public final class EnemyHudLayer implements GuiLayer {
             if (!(entity instanceof TrialHumanoid archer) || !archer.isAlive()) {
                 continue;
             }
-            if (archer.getKind() != EnemyKind.M7_ARCHER && archer.getKind() != EnemyKind.M7_EMPTY_STRING) {
+            if (archer.getKind() != EnemyKind.M7_ARCHER
+                    && archer.getKind() != EnemyKind.M7_EMPTY_STRING
+                    && archer.getKind() != EnemyKind.B1_ARBITER) {
                 continue;
             }
             if (archer.getLockTargetId() != player.getId()) {
@@ -288,6 +298,186 @@ public final class EnemyHudLayer implements GuiLayer {
         }
     }
 
+    // ============================================================ 2.5 S31 常驻顶部多阶段 Boss HUD
+
+    private static TrialHumanoid findActiveBoss(ClientLevel level) {
+        for (Entity entity : level.entitiesForRendering()) {
+            if (entity instanceof TrialHumanoid th && th.isAlive() && !th.isInvisible() && th.isBoss()) {
+                return th;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 渲染 S31 专属常驻顶部 Boss 条（宽 256px，居中顶部）：
+     * <ul>
+     *   <li>含清晰 P1/P2/P3 阶段徽章 + 70%/35% 双白刻度厚血条；</li>
+     *   <li>B1 底部显示 [重刃]/[速袭]/[长弓] 三模块实时激活/封锁态 + P2/P3 解析护甲减伤读数；</li>
+     *   <li>B2 底部显示实时理智条 + 精神力条 + 供能节点数 + 双结局实时路线轨迹（止祷者 vs 弑信者）。</li>
+     * </ul>
+     *
+     * @return 面板底部 Y 坐标，供常规小怪瞄准条在其下方排布避免重叠
+     */
+    private static int renderTopBossBar(GuiGraphicsExtractor g, Font font,
+                                        TrialHumanoid boss, int cx) {
+        EnemyKind kind = boss.getKind();
+        EnemyProfile.Entry profile = EnemyProfile.of(kind);
+        BossBrain.Phase phase = boss.getBossPhase();
+        boolean isArbiter = kind == EnemyKind.B1_ARBITER;
+        boolean mutated = !isArbiter && boss.isPrayerMutated();
+
+        Component title = isArbiter
+                ? Component.translatable("ew.boss.b1.title")
+                : (mutated
+                ? Component.translatable("ew.boss.b2.title_mutated")
+                : Component.translatable("ew.boss.b2.title"));
+        String phaseTag = switch (phase) {
+            case PHASE_1 -> "P1";
+            case PHASE_2 -> "P2";
+            case PHASE_3 -> "P3";
+        };
+        int phaseColor = switch (phase) {
+            case PHASE_1 -> 0xFF73ECF3;
+            case PHASE_2 -> 0xFFFFC857;
+            case PHASE_3 -> 0xFFFF5E73;
+        };
+
+        float hp = Math.max(0.0F, boss.getHealth());
+        float maxHp = Math.max(1.0F, boss.getMaxHealth());
+        float hpRatio = Mth.clamp(hp / maxHp, 0.0F, 1.0F);
+        String hpText = Math.round(hp) + "/" + Math.round(maxHp);
+
+        int contentW = 256;
+        int panelH = isArbiter ? 36 : 48;
+        int x = cx - contentW / 2;
+        int y = 8;
+
+        HudKit.panel(g, x, y, contentW, panelH, 6);
+
+        int curY = y;
+        // 第 1 行：阶段徽章 + Boss 称号 + 生命读数
+        int tagW = font.width(phaseTag) + 6;
+        g.fill(x, curY - 1, x + tagW, curY + 9, 0xCC121A26);
+        g.fill(x, curY - 1, x + 2, curY + 9, phaseColor);
+        g.text(font, phaseTag, x + 4, curY, phaseColor, true);
+        int titleCol = mutated ? 0xFFFF82A8 : (isArbiter ? 0xFFEAF2FA : 0xFFE2F5FF);
+        g.text(font, title, x + tagW + 6, curY, titleCol, true);
+        g.text(font, hpText, x + contentW - font.width(hpText), curY, 0xFFF2C4C8, true);
+        curY += 12;
+
+        // 第 2 行：加厚 6px 多阶段血条 + 70% / 35% 阶位分割刻度
+        int barH = 6;
+        int hpRgb = mutated ? 0xC92A63 : (isArbiter ? 0xD94C5C : 0x62B6E8);
+        g.fill(x, curY, x + contentW, curY + barH, 0xD80A0F18);
+        int fill = Math.round(contentW * hpRatio);
+        if (fill > 0) {
+            g.fill(x, curY, x + fill, curY + barH, 0xFF000000 | hpRgb);
+            g.fill(x, curY, x + fill, curY + 2, 0x44FFFFFF);
+        }
+        int tick70 = x + Math.round(contentW * 0.70F);
+        int tick35 = x + Math.round(contentW * 0.35F);
+        g.fill(tick70, curY - 1, tick70 + 1, curY + barH + 1, 0xE6FFFFFF);
+        g.fill(tick35, curY - 1, tick35 + 1, curY + barH + 1, 0xE6FFFFFF);
+        curY += barH + 5;
+
+        if (isArbiter) {
+            // B1 专属第 3 行：三大武装模块实时胶囊 + 右侧解析护甲读数
+            BossBrain.Arbiter.Module activeMod = boss.getArbiterModule();
+            BossBrain.Arbiter.Module[] mods = BossBrain.Arbiter.Module.values();
+            String[] labels = {"重刃", "速袭", "长弓"};
+            int[] modRgb = {0xFFB84D, 0x5CEBF5, 0xB8E6FF};
+            int chipX = x;
+            for (int i = 0; i < mods.length; i++) {
+                boolean locked = boss.isArbiterModuleLocked(mods[i]);
+                boolean active = !locked && activeMod == mods[i];
+                String text = locked ? ("封·" + labels[i]) : (active ? ("▶" + labels[i]) : labels[i]);
+                int cw = font.width(text) + 8;
+                int bg = active ? 0xA01C2C3B : (locked ? 0x8036141A : 0x55101620);
+                int fg = active ? (0xFF000000 | modRgb[i]) : (locked ? 0xFFFF8080 : 0xFF7D8B9C);
+                g.fill(chipX, curY - 1, chipX + cw, curY + 10, bg);
+                if (active) {
+                    g.fill(chipX, curY - 1, chipX + cw, curY, fg);
+                }
+                g.text(font, text, chipX + 4, curY + 1, fg, true);
+                chipX += cw + 4;
+            }
+            // 右侧解析护甲 / P3 警示
+            String statusText;
+            int statusCol;
+            if (boss.getAdaptStacks() > 0) {
+                AdaptiveArmor.DamageCategory cat = boss.getAdaptCategory();
+                int pct = (int) Math.round(boss.getAdaptStacks() * AdaptiveArmor.DR_PER_STACK * 100.0D);
+                String catName = switch (cat) {
+                    case MELEE -> "近战";
+                    case RANGED -> "远程";
+                    case MAGIC -> "法术";
+                    default -> "";
+                };
+                statusText = "解析·" + catName + " -" + pct + "%";
+                statusCol = switch (cat) {
+                    case MELEE -> 0xFFFFB84D;
+                    case RANGED -> 0xFF5CEBF5;
+                    case MAGIC -> 0xFFB07CFF;
+                    default -> 0xFFC2D4E6;
+                };
+            } else if (phase == BossBrain.Phase.PHASE_3) {
+                statusText = "⚠ 假前摇 · 破柱重劈";
+                statusCol = 0xFFFFA857;
+            } else if (phase == BossBrain.Phase.PHASE_2) {
+                statusText = "解析护甲就绪";
+                statusCol = 0xFF9AC2D8;
+            } else {
+                statusText = "外围终端可封锁模块";
+                statusCol = 0xFF8AA3B8;
+            }
+            g.text(font, statusText, x + contentW - font.width(statusText), curY + 1, statusCol, true);
+        } else {
+            // B2 专属第 3 行：并排理智条（左半）+ 精神力条（右半）
+            int halfW = (contentW - 10) / 2;
+            float sRatio = mutated ? 0.0F : Mth.clamp(boss.getSanityRatio(), 0.0F, 1.0F);
+            int sPct = Math.round(sRatio * 100.0F);
+            SanityStage sStage = mutated
+                    ? SanityStage.COLLAPSED
+                    : EnemyVitals.stageOf(sRatio * profile.sanityMax(), profile.sanityMax());
+            int sRgb = sanityColor(sStage);
+            String sLabel = mutated ? "理智 0%" : ("理智 " + sPct + "%");
+            g.text(font, sLabel, x, curY, 0xFF000000 | sRgb, true);
+            int sBarX = x + 46;
+            drawMiniBar(g, sBarX, curY + 3, halfW - 46, 3, sRatio, sRgb);
+
+            int rightColX = x + halfW + 10;
+            float mRatio = Mth.clamp(boss.getManaRatio(), 0.0F, 1.0F);
+            int mPct = Math.round(mRatio * 100.0F);
+            String mLabel = "精神 " + mPct + "%";
+            g.text(font, mLabel, rightColX, curY, 0xFF73ECF3, true);
+            int mBarX = rightColX + 46;
+            drawMiniBar(g, mBarX, curY + 3, halfW - 46, 3, mRatio, 0x5CEBF5);
+            curY += 12;
+
+            // B2 专属第 4 行：存活供能节点 + 双结局实时路线提示
+            int nodes = boss.getPrayerActiveNodes();
+            String nodeText = nodes > 0 ? ("供能节点 " + nodes + "/3") : "节点全断 · 献祭透支";
+            int nodeCol = nodes > 0 ? 0xFFAEEBFF : 0xFFFFBC6B;
+            g.text(font, nodeText, x, curY, nodeCol, true);
+
+            String routeText;
+            int routeCol;
+            if (mutated) {
+                routeText = "◆ 彻底异化 · 弑信者路线";
+                routeCol = 0xFFFF6B98;
+            } else if (boss.isPrayerOverdrafting() || sRatio < 0.70F) {
+                routeText = "◈ 理智跌落 · 逼近弑信者";
+                routeCol = 0xFFD2A4FF;
+            } else {
+                routeText = "◇ 路线：清醒终止 (止祷者)";
+                routeCol = 0xFF7CF2E8;
+            }
+            g.text(font, routeText, x + contentW - font.width(routeText), curY, routeCol, true);
+        }
+        return y + panelH + 6;
+    }
+
     // ============================================================ 3. 准星右侧理智 / 精神力读数
 
     private static TrialHumanoid pickAimedEnemy(ClientLevel level, LocalPlayer player, float partialTick) {
@@ -316,7 +506,7 @@ public final class EnemyHudLayer implements GuiLayer {
     }
 
     private static void renderTopTargetBar(GuiGraphicsExtractor g, Font font,
-                                           ClientLevel level, TrialHumanoid mob, int cx) {
+                                           ClientLevel level, TrialHumanoid mob, int cx, int topY) {
         EnemyKind kind = mob.getKind();
         EnemyProfile.Entry profile = EnemyProfile.of(kind);
         boolean hasSanity = profile.sanityMax() > 0.0D;
@@ -397,7 +587,7 @@ public final class EnemyHudLayer implements GuiLayer {
         int contentW = Math.max(176, row1MinW);
         int panelH = 11 + 6 + 13 + (hasMana ? 13 : 0);
         int x = cx - contentW / 2;
-        int y = 10;
+        int y = topY;
 
         HudKit.panel(g, x, y, contentW, panelH, 5);
 

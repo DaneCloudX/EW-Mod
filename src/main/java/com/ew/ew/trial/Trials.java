@@ -75,7 +75,8 @@ public final class Trials {
     private int ticks;
     private int doorReady;
     private boolean entering=true;
-    private boolean roar;
+    /** S31 B2 双路线结局写入本次通关报告的固定文本；B1 也有“仲裁终止”记录。 */
+    private String bossEndingReport;
     /** S28：独立跨房事件状态，随本次 Trials 生命周期释放；不改 TrialRun / RunProfile。 */
     private final RunEventState eventState = new RunEventState();
     /** S29：四流派构筑，随本次 Trials 生命周期释放；不写 TrialRun / RunProfile。 */
@@ -277,7 +278,9 @@ public final class Trials {
                 // S27 起由 RoomRuntime 的 R3_SILENT_WARD 接管，不会走到这里。
             }
             case NEST -> {for(var at:spawns)add(EntityType.SPIDER,at,14+bonus,"潜伏者");}
-            case CORE -> add(EntityType.RAVAGER,spawns.get(0),70,"首领 · 回响巨兽");
+            case CORE -> {
+                // S31：CORE 已由 RoomPlan.resolveSiteKind(CORE, seed) 分派 B1/B2 RoomRuntime，旧巨兽路径退役。
+            }
             case RELAY, VAULT -> { /* RoomRuntime 已接管，不会走到这里 */ }
         }
         status();
@@ -344,6 +347,12 @@ public final class Trials {
         if(roomRuntime.kind()==RoomPlan.RoomKind.R6_COGNITION_CORRIDOR){
             return "击杀全部敌人 · 触发东西隐藏认知机关可全员 +30MP 并清零解析者层数";
         }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.BOSS_ARBITER){
+            return "击破 B1 Relc 终端仲裁机 · 三座外围终端最多封锁 2 模块 · P2/P3 启用解析护甲";
+        }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.BOSS_PRAYER){
+            return "击破 B2 无声祷告者 · P2/P3 断供三座三角节点 · 清醒/异化双结局";
+        }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
             int done=0;
             for(var v:roomRuntime.devices().views())
@@ -405,7 +414,45 @@ public final class Trials {
         eventInterludeRunning=false;
         current=null;
     }
+    /**
+     * S31 第一幕压轴结局结算：B2 按 Boss 死亡瞬间的理智/异化状态锁死双路线，
+     * 立即发放纪念奖励并写入本次 ew:last_trial 报告；B1 记“仲裁终止”。
+     */
+    private void settleBossEnding(){
+        if(roomRuntime==null || !roomRuntime.isBossRoom() || bossEndingReport!=null) return;
+        if(roomRuntime.kind()==RoomPlan.RoomKind.BOSS_PRAYER){
+            var route=roomRuntime.bossEndingRoute();
+            double sanity=roomRuntime.bossEndingSanity();
+            int nodes=roomRuntime.bossEndingNodes();
+            String sanityText=String.format(java.util.Locale.ROOT,"%.1f",sanity);
+            if(route==com.ew.ew.enemy.BossBrain.Prayer.EndingRoute.FULL_MUTATION){
+                int disrupted=Math.max(0,3-nodes);
+                player.heal(6.0F);
+                PlayerStats.addMana(player,45.0D);
+                var gained=buildState.grantBonusUpgrade(seed);
+                say(player,"第一幕终局 · 彻底异化（称号：弑信者）· 获裂信残核 · 断供节点 "
+                    +disrupted+" · 高风险爆发布局纪念奖励");
+                if(gained!=null) say(player,"结局构筑 · "+gained.title()+" 升至 Lv."
+                    +buildState.rank(gained));
+                bossEndingReport="第一幕终局：彻底异化／弑信者／裂信残核（断供节点 "
+                    +disrupted+"）";
+            }else{
+                // 未异化且理智 >0 的清醒终止路线（含 PENDING 兜底，永不误判成弑信者）。
+                player.heal(12.0F);
+                PlayerStats.addMana(player,60.0D);
+                PlayerStats.addSanity(player,15.0D);
+                say(player,"第一幕终局 · 清醒终止（称号：止祷者）· 获静祷遗核 · 剩余理智 "
+                    +sanityText+" · 节点 "+nodes);
+                bossEndingReport="第一幕终局：清醒终止／止祷者／静祷遗核（剩余理智 "
+                    +sanityText+"，节点 "+nodes+"）";
+            }
+        }else{
+            say(player,"第一幕终局 · 仲裁终止（B1 Relc 终端仲裁机已停摆）");
+            bossEndingReport="第一幕终局：仲裁终止／B1 Relc 终端仲裁机";
+        }
+    }
     private void finish(String reason){
+        String endingReport = this.bossEndingReport;
         // S25.2：必须在清理场地与 RunProfile.restore 之前冻结只读结算快照。
         S24TrialAdapter.onTrialFinished(this, reason);
         discard();
@@ -418,6 +465,7 @@ public final class Trials {
         String report=reason+" · 第 "+run.room()+" 关 · "+Tale.role(player).title+" / "+Destiny.of(player).title+" · Tale "+Tale.model(player);
         var saved=player.getPersistentData().getCompoundOrEmpty(Player.PERSISTED_NBT_TAG);
         report+=" · "+run.route();
+        if(endingReport!=null && !endingReport.isEmpty()) report+=" · "+endingReport;
         saved.putString("ew:last_trial",report);
         player.getPersistentData().put(Player.PERSISTED_NBT_TAG,saved);
         say(player,report);
@@ -466,13 +514,7 @@ public final class Trials {
         for(var mob:wave) if(mob.isRemoved() && !mob.isDeadOrDying()){finish("敌人异常离场");return;}
         wave.removeIf(LivingEntity::isDeadOrDying);
         if(wave.isEmpty()){cleared();return;}
-        if(run.room()==TrialRun.LAST && !roar && wave.getFirst().getType()==EntityType.RAVAGER && wave.getFirst().getHealth()<=35){
-            roar=true;
-            say(player,"巨兽怒吼 · 两只回响幼蛛加入战斗");
-            var roarSpawns=RoomPlan.coreRoarSpawns();
-            add(EntityType.SPIDER,roarSpawns.get(0),10,"回响幼蛛");
-            add(EntityType.SPIDER,roarSpawns.get(1),10,"回响幼蛛");
-        }
+        // S31：原 Ravager 半血咆哮幼蛛已随 CORE 双 Boss 分派退役。
         if(ticks%40==0) player.sendOverlayMessage(Component.literal("回响试炼 · "+run.room()+"/"+TrialRun.LAST+" "+run.site().title+"  敌人 "+wave.size()+"  剩余 "+((18000-ticks)/20)+" 秒"));
     }
     /** 房间清场（击杀清场或 R1 读条通关）后的统一结算：奖励、阶段推进与胜利收束。 */
@@ -486,6 +528,9 @@ public final class Trials {
             eventState.activateForNextCombat();
             spawn();
             return;
+        }
+        if(roomRuntime!=null && roomRuntime.isBossRoom()){
+            settleBossEnding();
         }
         double eventClearMana=eventState.onCombatCleared();
         run.clear();
@@ -525,6 +570,25 @@ public final class Trials {
                     && v.state()==com.ew.ew.trial.room.RoomDevices.DeviceState.SWITCH_TRIGGERED) switches++;
             return head+"  机关 "+switches+"/2  敌人 "+roomRuntime.wave().size()
                 +"  剩余 "+((18000-ticks)/20)+" 秒";
+        }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.BOSS_ARBITER){
+            TrialHumanoid boss=null;
+            for(var mob:roomRuntime.wave()) if(mob instanceof TrialHumanoid h
+                && h.getKind()==EnemyKind.B1_ARBITER) boss=h;
+            return boss==null?head+"  B1 仲裁机已停摆":
+                head+"  B1 "+boss.getBossPhase()+"  模块 "+boss.getArbiterModule()
+                    +"  封锁 "+boss.arbiterBrain().lockedCount()+"/2  敌人 "
+                    +roomRuntime.wave().size()+"  剩余 "+((18000-ticks)/20)+" 秒";
+        }
+        if(roomRuntime.kind()==RoomPlan.RoomKind.BOSS_PRAYER){
+            TrialHumanoid boss=null;
+            for(var mob:roomRuntime.wave()) if(mob instanceof TrialHumanoid h
+                && h.getKind()==EnemyKind.B2_PRAYER) boss=h;
+            return boss==null?head+"  B2 祷告者已沉寂":
+                head+"  B2 "+boss.getBossPhase()+"  节点 "
+                    +roomRuntime.devices().activeManaNodeCount()+"/3"
+                    +(boss.isPrayerMutated()?"  已异化":"")+"  敌人 "
+                    +roomRuntime.wave().size()+"  剩余 "+((18000-ticks)/20)+" 秒";
         }
         if(RoomPlan.forSite(run.site())==RoomPlan.RoomKind.R1_OBSERVATION){
             int done=0;

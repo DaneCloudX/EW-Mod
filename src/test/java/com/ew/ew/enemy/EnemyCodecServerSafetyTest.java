@@ -183,10 +183,10 @@ class EnemyCodecServerSafetyTest {
         assertEquals(0, archer.tierCap(), "M7 has no spell tier");
         assertEquals(0.0D, archer.castManaCost(), 1.0E-9D);
 
-        // S30：十八种全部 implemented，配置与资源约束必须合法
+        // S31：二十种全部 implemented，配置与资源约束必须合法
         EnemyKind[] kinds = EnemyKind.values();
-        assertEquals(18, kinds.length, "S30 has exactly eighteen trial enemy kinds");
-        assertEquals(18, EnemyProfile.playableIds().size());
+        assertEquals(20, kinds.length, "S31 has exactly twenty trial enemy kinds");
+        assertEquals(20, EnemyProfile.playableIds().size());
         for (EnemyKind kind : kinds) {
             assertTrue(kind.implemented(), kind + " must be implemented in S27");
             EnemyProfile.Entry entry = EnemyProfile.of(kind);

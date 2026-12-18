@@ -145,7 +145,7 @@ class S30CognitionAndRaidTest {
 
     @Test
     void analyzerProfilePoseAndEntityHooksAreFrozen() throws IOException {
-        assertEquals(18, EnemyKind.values().length);
+        assertEquals(20, EnemyKind.values().length);
         Entry e = EnemyProfile.of(EnemyKind.M8_ANALYZER);
         assertEquals(EnemyKind.M8_ANALYZER, e.kind());
         assertEquals(56.0D, e.maxHealth(), EPS);

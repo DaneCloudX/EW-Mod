@@ -108,6 +108,9 @@ public class TrialHumanoid extends Monster {
     /** S30：AdaptiveArmor 单字节同步（高 2bit 类别 ordinal，低 2bit 层数）。 */
     private static final EntityDataAccessor<Integer> DATA_ADAPT_CODE =
             SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
+    /** S31：B1/B2 Boss 状态机单 int 同步（零改网络协议）。 */
+    private static final EntityDataAccessor<Integer> DATA_BOSS_STATE =
+            SynchedEntityData.defineId(TrialHumanoid.class, EntityDataSerializers.INT);
 
     /** 伪装清醒体已暴走。 */
     public static final int FLAG_ENRAGED = 1;
@@ -170,6 +173,8 @@ public class TrialHumanoid extends Monster {
     private BiConsumer<ServerPlayer, TrialHumanoid> scavengerDoubleLootHandler;
     /** S30 M8 解析者的自适应护甲（纯服务端逻辑，DATA_ADAPT_CODE 只同步结果）。 */
     private final AdaptiveArmor adaptiveArmor = new AdaptiveArmor();
+    private BossBrain.Arbiter arbiterBrain = new BossBrain.Arbiter();
+    private BossBrain.Prayer prayerBrain = new BossBrain.Prayer();
 
     public TrialHumanoid(EntityType<? extends TrialHumanoid> type, Level level) {
         super(type, level);
@@ -215,6 +220,7 @@ public class TrialHumanoid extends Monster {
         builder.define(DATA_LOCK_DIR_Z, 0.0F);
         builder.define(DATA_LOCK_FEINT_PULSE, 0);
         builder.define(DATA_ADAPT_CODE, 0);
+        builder.define(DATA_BOSS_STATE, 0);
     }
 
     // ------------------------------------------------------------ 读数（双端）
@@ -341,6 +347,104 @@ public class TrialHumanoid extends Monster {
         this.entityData.set(DATA_ADAPT_CODE, this.adaptiveArmor.packSyncCode());
     }
 
+    public int getBossStateCode() {
+        return this.entityData.get(DATA_BOSS_STATE);
+    }
+
+    public BossBrain.Arbiter arbiterBrain() {
+        return this.arbiterBrain;
+    }
+
+    public BossBrain.Prayer prayerBrain() {
+        return this.prayerBrain;
+    }
+
+    public boolean isBoss() {
+        return getKind().isBoss();
+    }
+
+    public BossBrain.Phase getBossPhase() {
+        if (this.level() != null && this.level().isClientSide()) {
+            int code = getBossStateCode();
+            if (getKind() == EnemyKind.B1_ARBITER) {
+                return BossBrain.Arbiter.unpackPhase(code);
+            }
+            if (getKind() == EnemyKind.B2_PRAYER) {
+                return BossBrain.Prayer.unpackPrayerPhase(code);
+            }
+            return BossBrain.Phase.PHASE_1;
+        }
+        if (getKind() == EnemyKind.B1_ARBITER) {
+            return this.arbiterBrain.phase();
+        }
+        if (getKind() == EnemyKind.B2_PRAYER) {
+            return this.prayerBrain.phase();
+        }
+        return BossBrain.Phase.PHASE_1;
+    }
+
+    public BossBrain.Arbiter.Module getArbiterModule() {
+        if (this.level() != null && this.level().isClientSide()) {
+            return BossBrain.Arbiter.unpackModule(getBossStateCode());
+        }
+        return this.arbiterBrain.activeModule();
+    }
+
+    public boolean isArbiterModuleLocked(BossBrain.Arbiter.Module module) {
+        if (this.level() != null && this.level().isClientSide()) {
+            return BossBrain.Arbiter.unpackLocked(getBossStateCode(), module);
+        }
+        return this.arbiterBrain.isLocked(module);
+    }
+
+    public int getPrayerActiveNodes() {
+        if (this.level() != null && this.level().isClientSide()) {
+            return BossBrain.Prayer.unpackPrayerNodes(getBossStateCode());
+        }
+        return this.prayerBrain.activeNodes();
+    }
+
+    public boolean isPrayerMutated() {
+        if (this.level() != null && this.level().isClientSide()) {
+            return BossBrain.Prayer.unpackPrayerMutated(getBossStateCode());
+        }
+        return this.prayerBrain.isMutated();
+    }
+
+    public boolean isPrayerOverdrafting() {
+        if (this.level() != null && this.level().isClientSide()) {
+            return BossBrain.Prayer.unpackPrayerOverdrafting(getBossStateCode());
+        }
+        return this.prayerBrain.isOverdrafting();
+    }
+
+    /** B1 终端封锁成功时重置解析护甲并播放系统锁闭音，返回是否真正锁定。 */
+    public boolean lockArbiterModule(BossBrain.Arbiter.Module module) {
+        if (getKind() != EnemyKind.B1_ARBITER || module == null) {
+            return false;
+        }
+        boolean locked = this.arbiterBrain.tryLockModule(module);
+        if (!locked) {
+            return false;
+        }
+        // S31 规格允许“削减 1 层或 reset”；这里整层重置，保证终端封锁立刻见得到反馈。
+        this.adaptiveArmor.reset();
+        syncAdaptCode();
+        syncBossState();
+        this.enemySound(net.minecraft.sounds.SoundEvents.BEACON_DEACTIVATE, 0.85F, 0.72F);
+        return true;
+    }
+
+    private void syncBossState() {
+        int code = 0;
+        if (getKind() == EnemyKind.B1_ARBITER) {
+            code = this.arbiterBrain.packState();
+        } else if (getKind() == EnemyKind.B2_PRAYER) {
+            code = this.prayerBrain.packState();
+        }
+        this.entityData.set(DATA_BOSS_STATE, code);
+    }
+
     public int getScavengerBuffTicks() {
         return this.scavengerBuffTicks;
     }
@@ -421,6 +525,8 @@ public class TrialHumanoid extends Monster {
             case M2_OPPORTUNIST -> 0.45D;
             case M1_FERAL -> 0.20D;
             case M10_BREAKER -> 0.75D;
+            case B1_ARBITER -> 0.90D;
+            case B2_PRAYER -> 0.65D;
             default -> 0.0D;
         };
     }
@@ -594,8 +700,14 @@ public class TrialHumanoid extends Monster {
         }
         AttributeInstance scale = this.getAttribute(Attributes.SCALE);
         if (scale != null) {
-            scale.setBaseValue(kind == EnemyKind.M10_BREAKER ? 1.26D
-                    : (kind.isRelcAutomaton() ? 1.22D : 1.0D));
+            double scaleValue = kind == EnemyKind.M10_BREAKER ? 1.26D
+                    : (kind.isRelcAutomaton() ? 1.22D : 1.0D);
+            if (kind == EnemyKind.B1_ARBITER) {
+                scaleValue = 2.05D;
+            } else if (kind == EnemyKind.B2_PRAYER) {
+                scaleValue = 1.32D;
+            }
+            scale.setBaseValue(scaleValue);
         }
         this.hyperArmor = false;
         this.telegraphing = false;
@@ -610,6 +722,9 @@ public class TrialHumanoid extends Monster {
         this.scavengerDoubleLootHandler = null;
         this.adaptiveArmor.reset();
         this.entityData.set(DATA_ADAPT_CODE, 0);
+        this.arbiterBrain = new BossBrain.Arbiter();
+        this.prayerBrain = new BossBrain.Prayer();
+        this.entityData.set(DATA_BOSS_STATE, 0);
         refreshKnockbackResistance();
         this.setItemSlot(EquipmentSlot.MAINHAND, weaponFor(kind));
         this.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
@@ -651,6 +766,8 @@ public class TrialHumanoid extends Monster {
             case M10_BREAKER -> new ItemStack(Items.NETHERITE_AXE);
             case M11_SCAVENGER -> new ItemStack(Items.GOLDEN_SWORD);
             case M8_ANALYZER -> new ItemStack(Items.AMETHYST_SHARD);
+            case B1_ARBITER -> new ItemStack(Items.NETHERITE_SWORD);
+            case B2_PRAYER -> ItemStack.EMPTY;
             default -> new ItemStack(Items.IRON_SWORD);
         };
     }
@@ -673,7 +790,8 @@ public class TrialHumanoid extends Monster {
         if (this.level().isClientSide()) {
             return false;
         }
-        if (this.getKind() == EnemyKind.M1_FERAL || this.mutated) {
+        if (this.getKind() == EnemyKind.M1_FERAL || this.getKind() == EnemyKind.B2_PRAYER
+                || this.mutated) {
             return false;
         }
         EnemyProfile.Entry feral = EnemyProfile.of(EnemyKind.M1_FERAL);
@@ -708,6 +826,36 @@ public class TrialHumanoid extends Monster {
         return this.mutated;
     }
 
+    /**
+     * S31 B2 原地原子异化：绝不 setKind、绝不改最大血量/回血，只把自身 mutated 与 FLAG_MUTATED
+     * 置位；之后复用 selectFeralTarget，连场上己方信徒一起劈砍。
+     */
+    public boolean mutatePrayerInPlace() {
+        if (this.level().isClientSide() || getKind() != EnemyKind.B2_PRAYER || this.mutated) {
+            return false;
+        }
+        if (!this.prayerBrain.isMutated() && !this.prayerBrain.applyMutationOnce()) {
+            return false;
+        }
+        this.mutated = true;
+        this.setHyperArmor(false);
+        this.setTelegraphing(false);
+        this.setSlashWindup(false);
+        this.brain.forcePose(CombatPose.PRAYER_FERAL_RAMPAGE);
+        this.brain.setAttackCooldown(0);
+        this.getNavigation().stop();
+        this.enemySound(SoundEvents.GLASS_BREAK, 1.0F, 0.72F);
+        this.enemySound(SoundEvents.WARDEN_SONIC_BOOM, 0.92F, 0.62F);
+        if (this.level() instanceof ServerLevel server) {
+            selectFeralTarget(server);
+            server.sendParticles(new DustParticleOptions(0xD8C8FF, 2.0F),
+                    this.getX(), this.getY() + 1.2D, this.getZ(), 44, 0.5D, 0.7D, 0.5D, 0.04D);
+        }
+        syncBossState();
+        publishBrain();
+        return true;
+    }
+
     // ------------------------------------------------------------ 受伤 / 死亡
 
     @Override
@@ -721,6 +869,14 @@ public class TrialHumanoid extends Monster {
             effective = (float) this.adaptiveArmor.recordAndScaleDamage(
                     this.tickCount, category, effective);
             syncAdaptCode();
+        } else if (kind == EnemyKind.B1_ARBITER
+                && this.arbiterBrain.phase() != BossBrain.Phase.PHASE_1) {
+            // S31 B1：仅 P2/P3 启用解析护甲，25%/层、20t 冷却、3 层 = 75%（当前 AdaptiveArmor 冻结值）。
+            AdaptiveArmor.DamageCategory category = classifyDamage(source);
+            effective = (float) this.adaptiveArmor.recordAndScaleDamage(
+                    this.tickCount, category, effective);
+            syncAdaptCode();
+            syncBossState();
         }
         boolean guardBlocked = kind == EnemyKind.M13_WARDEN
                 && isGuarding()
@@ -828,10 +984,27 @@ public class TrialHumanoid extends Monster {
         syncAdaptCode();
         super.customServerAiStep(level);
         this.brain.tick();
+        tickBossBrains(level);
         retarget(level);
         ambientEffects(level);
         tickKindAbilities(level);
         publishBrain();
+    }
+
+    private void tickBossBrains(ServerLevel level) {
+        EnemyKind kind = getKind();
+        double ratio = this.getMaxHealth() <= 0.0F ? 0.0D
+                : this.getHealth() / (double) this.getMaxHealth();
+        if (kind == EnemyKind.B1_ARBITER) {
+            this.arbiterBrain.tick(ratio);
+            syncBossState();
+        } else if (kind == EnemyKind.B2_PRAYER) {
+            this.prayerBrain.tick(ratio, this.vitals.mana(), this.vitals.sanity());
+            syncBossState();
+            if (this.prayerBrain.isMutated() && !this.mutated) {
+                mutatePrayerInPlace();
+            }
+        }
     }
 
     // ------------------------------------------------------------ S26.2 M5 / M7 服务端能力
@@ -847,6 +1020,8 @@ public class TrialHumanoid extends Monster {
             tickSuffererLinks(level);
         } else if (kind == EnemyKind.M8_ANALYZER) {
             this.vitals.addMana(EnemyProfile.of(kind).manaRegenPerTick());
+        } else if (kind == EnemyKind.B1_ARBITER) {
+            tickArbiterBowLock(level);
         }
     }
 
@@ -1014,6 +1189,20 @@ public class TrialHumanoid extends Monster {
      * M7 / 空弦共用的服务端锁定推进。真 M7 用 5/18/6/24；空弦首轮假锁只演奏干响，
      * 二段快真锁才允许生成物理箭矢。真正的干响 / 箭矢处理都在这里，不在客户端。
      */
+    /** B1 长弓模块：只在当前模块为 BOW 时推进既有 EnemyLock 双拍锁定并射物理长箭。 */
+    private void tickArbiterBowLock(ServerLevel level) {
+        if (getKind() != EnemyKind.B1_ARBITER
+                || this.arbiterBrain.activeModule() != BossBrain.Arbiter.Module.BOW) {
+            if (this.archerLock.stage() != EnemyLock.Stage.IDLE) {
+                this.archerLock.reset();
+                this.lockDecaying = false;
+                publishLock();
+            }
+            return;
+        }
+        tickArcherLock(level);
+    }
+
     private void tickArcherLock(ServerLevel level) {
         LivingEntity target = this.getTarget();
         if (target == null || !target.isAlive()) {
@@ -1064,15 +1253,17 @@ public class TrialHumanoid extends Monster {
             // 确认期最后瞬间躲进掩体挡住箭路：同样给一声闷响反馈。
             this.enemySound(SoundEvents.ARROW_SHOOT, 0.45F, 0.65F);
         }
-        CombatPose aimingPose = getKind() == EnemyKind.M7_EMPTY_STRING
-                ? CombatPose.ARCHER_AIM_UPRIGHT : CombatPose.ARCHER_AIM;
+        CombatPose aimingPose = getKind() == EnemyKind.B1_ARBITER
+                ? CombatPose.ARBITER_BOW_LOCK
+                : (getKind() == EnemyKind.M7_EMPTY_STRING
+                ? CombatPose.ARCHER_AIM_UPRIGHT : CombatPose.ARCHER_AIM);
         this.brain.setPose(this.archerLock.isAiming() ? aimingPose : CombatPose.IDLE);
         publishLock();
     }
 
     private void fireLockedArrow(ServerLevel server, EnemyLock.Shot shot) {
         ItemStack weapon = this.getMainHandItem();
-        if (weapon.isEmpty()) {
+        if (weapon.isEmpty() || getKind() == EnemyKind.B1_ARBITER) {
             weapon = new ItemStack(Items.BOW);
         }
         Arrow arrow = new Arrow(server, this, new ItemStack(Items.ARROW), weapon);
@@ -1106,7 +1297,8 @@ public class TrialHumanoid extends Monster {
                 return;
             }
         }
-        if (getKind() == EnemyKind.M1_FERAL) {
+        if (getKind() == EnemyKind.M1_FERAL
+                || (getKind() == EnemyKind.B2_PRAYER && this.mutated)) {
             selectFeralTarget(level);
         } else {
             selectNearestPlayer(level);
@@ -1238,7 +1430,8 @@ public class TrialHumanoid extends Monster {
         }
         EnemyProfile.Entry profile = EnemyProfile.of(getKind());
         boolean overdraft = getKind() == EnemyKind.M4_OVERDRAFT;
-        boolean purpleTier = overdraft || getKind() == EnemyKind.M8_ANALYZER;
+        boolean purpleTier = overdraft || getKind() == EnemyKind.M8_ANALYZER
+                || getKind() == EnemyKind.B2_PRAYER;
         SpellBolt bolt = new SpellBolt(server, this,
                 new ItemStack(purpleTier ? Items.AMETHYST_SHARD : Items.BLUE_ICE));
         Vec3 from = this.getEyePosition();
@@ -1340,6 +1533,9 @@ public class TrialHumanoid extends Monster {
         EnemyKind kind = EnemyKind.byId(input.getStringOr("EWKind", EnemyKind.M1_DISGUISED.id()));
         setKind(kind);
         this.mutated = input.getBooleanOr("EWMutated", false);
+        if (kind == EnemyKind.B2_PRAYER && this.mutated) {
+            this.prayerBrain.applyMutationOnce();
+        }
         this.vitals.restore(input.getFloatOr("EWMana", (float) this.vitals.mana()),
                 input.getFloatOr("EWSanity", (float) this.vitals.sanity()),
                 this.mutated || kind == EnemyKind.M1_FERAL);
